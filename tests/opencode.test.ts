@@ -8,6 +8,7 @@ import { z } from "zod";
 import {
   closeOpenCode,
   generateOpenCode,
+  searchEnvironment,
   warmOpenCode,
 } from "../lib/opencode.ts";
 import { configureProvider, respond } from "./mock-provider.mjs";
@@ -82,4 +83,25 @@ test("the real CLI isolates rooms and only sees permitted tools", async () => {
     else delete process.env.OPENCODE_MODEL;
     await rm(home, { recursive: true, force: true });
   }
+});
+
+test("only the five search keys pass through the provider allowlist", () => {
+  const keys = {
+    EXA_API_KEY: "exa",
+    FIRECRAWL_API_KEY: "firecrawl",
+    PARALLEL_API_KEY: "parallel",
+    TAVILY_API_KEY: "tavily",
+    TINYFISH_API_KEY: "tinyfish",
+  };
+  assert.deepEqual(
+    searchEnvironment({
+      ...keys,
+      NODE_ENV: "test",
+      BETTER_AUTH_SECRET: "private",
+      APPLE_PRIVATE_KEY: "private",
+      OPENAI_API_KEY: "use the logged-in account instead",
+      PERPLEXITY_API_KEY: "not selected",
+    }),
+    keys,
+  );
 });

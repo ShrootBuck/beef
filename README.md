@@ -13,6 +13,7 @@ Set the following as **runtime only** variables:
 - `APPLE_TEAM_ID`, `APPLE_CLIENT_ID` (web Services ID), `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY` (PKCS#8 PEM, literal or escaped newlines). Register `/api/auth/callback/apple` on the public origin as the return URL. Beef refreshes the signed client secret automatically.
 - Optional `BETTER_AUTH_SECRET` — by default generated once on disk. Changing it invalidates sessions.
 - Optional `OPENCODE_MODEL` — defaults to `openai/gpt-6.3-astra#high`. Use a model that supports tools.
+- Search keys: `EXA_API_KEY`, `FIRECRAWL_API_KEY`, `PARALLEL_API_KEY`, `TAVILY_API_KEY`, and `TINYFISH_API_KEY`. Set these on the app at runtime. The OpenCode child process receives only these five provider keys. OpenCode picks a random search provider for each session. On HTTP 429 it temporarily skips that provider and tries another for the same query.
 
 After deploying, open a terminal inside the container as the Node user and connect the provider. Choose ChatGPT headless for a remote host.
 

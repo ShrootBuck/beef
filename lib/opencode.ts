@@ -32,6 +32,8 @@ const baseConfig: Config = {
   automations: false,
   warming: false,
   permissions: [{ action: "*", resource: "*", effect: "deny" }],
+  // OpenCode pins a random choice per session. On 429 it cools that
+  // provider down and retries the query with another available provider.
   websearch: { provider: "random" },
   default_agent: "beef",
 };
@@ -72,6 +74,16 @@ function modelRef() {
   return { providerID, id, variant };
 }
 
+export function searchEnvironment(env: NodeJS.ProcessEnv) {
+  return {
+    EXA_API_KEY: env.EXA_API_KEY,
+    FIRECRAWL_API_KEY: env.FIRECRAWL_API_KEY,
+    PARALLEL_API_KEY: env.PARALLEL_API_KEY,
+    TAVILY_API_KEY: env.TAVILY_API_KEY,
+    TINYFISH_API_KEY: env.TINYFISH_API_KEY,
+  };
+}
+
 function startServer(home: string) {
   const password = randomBytes(32).toString("base64url");
   // A private --stdio process exits on EOF, including when its parent dies.
@@ -91,6 +103,7 @@ function startServer(home: string) {
     {
       cwd: home,
       env: {
+        ...searchEnvironment(process.env),
         NODE_ENV: process.env.NODE_ENV,
         PATH: process.env.PATH,
         HOME: home,
