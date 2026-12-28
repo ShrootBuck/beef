@@ -1,14 +1,20 @@
 # Beef
 
-Private, turn-based group chat with an opinionated AI moderator. The host opens. Beef can search the web, replies after each message and chooses who speaks next, including the same speaker for clarification.
+Private, turn-based group chat with an opinionated AI moderator. The host opens each round. Everyone gets one turn in join order. Beef can search the web and replies once after the last turn unless everyone passed. Its questions never change the order.
 
 ## Taking turns
 
 - Choose a distinct name in each room. Beef is reserved for the moderator.
 - Anyone can draft a reply. Only the current speaker can send or skip immediately. Drafts stay in memory while the room is open, separately for each test role. Leaving the room or reloading clears them.
 - After one minute, the host can confirm **Pass turn** to move past another speaker. The clock starts when the person gets the turn and restarts if the room reopens. Nothing happens automatically.
-- Both kinds of pass advance in join order without an AI reply. The transcript and Beef distinguish a host pass from a voluntary skip.
+- Both kinds of pass count as a turn. The transcript and Beef distinguish a host pass from a voluntary skip.
 - In test rooms the owner follows the current speaker while participant links stay fixed. **Skip turn** acts as the selected speaker. **Pass as host** is in the participants panel.
+
+## Attachments
+
+Use the paperclip, paste, or drop files into the composer. Each message can contain up to five nonempty files totaling 25 MiB, with or without text. Drafts stay local until send. Original files persist with room history in SQLite. Downloads require room membership or a valid test participant link. Allow at least 26 MiB per request through the proxy and monitor volume usage. Closing a room retains its files.
+
+The model receives file names, types and sizes. For each reply, the worker also sends recent supported images as resized JPEGs and text or JSON excerpts through OpenCode. Use a vision-capable model. The worker considers newest messages first, with limits of five images, 24,000 text characters, ten sources and 50 MiB of input per reply. Audio, video, PDFs and other binary files are shared with participants without forwarding their contents to the model.
 
 ## Hosting
 

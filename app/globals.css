@@ -774,13 +774,31 @@ article {
   padding: 8px 16px;
   margin: 12px 0;
 }
-article p {
-  white-space: pre-wrap;
+article .chat-message {
   color: #d9d9df;
   letter-spacing: -0.01em;
   line-height: 1.62;
   font-size: 15px;
   margin-top: 4px;
+}
+.chat-message p {
+  color: inherit;
+  white-space: pre-line;
+}
+.chat-message a {
+  color: var(--accent);
+}
+.chat-message blockquote {
+  margin-inline: 0;
+}
+.chat-message :is(h1, h2, h3, h4, h5, h6) {
+  font-size: 1.1em;
+}
+.chat-message > :not(:first-child) {
+  margin-top: 0.6em;
+}
+.chat-message > :not(:last-child) {
+  margin-bottom: 0;
 }
 article > div {
   min-width: 0;
@@ -1141,7 +1159,7 @@ p.connection {
   .beef-post {
     padding: 14px 10px;
   }
-  article p {
+  article .chat-message {
     font-size: 14px;
     line-height: 1.55;
   }
@@ -1253,6 +1271,7 @@ p.connection {
   .turn-label {
     margin: 0;
   }
+  .turn-status span,
   .turn-label b {
     overflow: hidden;
     white-space: nowrap;
@@ -1271,4 +1290,73 @@ p.connection {
     min-height: 0;
     padding: 12px;
   }
+}
+.composer textarea {
+  flex: 1;
+}
+.composer input[hidden] {
+  display: none;
+}
+.composer button:first-of-type {
+  color: var(--sub);
+}
+.composer button:first-of-type:hover {
+  background: var(--line);
+  color: var(--accent);
+}
+.shared-file {
+  margin: 8px 0;
+  width: min(100%, 360px);
+}
+.shared-file :is(img, video, audio) {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  border-radius: 10px;
+  margin-bottom: 5px;
+}
+.shared-file img {
+  cursor: zoom-in;
+}
+.file-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 10px;
+  background: #ffffff09;
+  border: 1px solid #ffffff12;
+  border-radius: 10px;
+  font-size: 13px;
+  max-width: 100%;
+  text-decoration: none;
+}
+.file-row:hover {
+  border-color: #74688c;
+}
+.file-row span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.file-row small {
+  white-space: nowrap;
+  margin-left: auto;
+  color: var(--sub);
+}
+.file-row svg {
+  flex: none;
+  color: var(--accent);
+}
+.queued-files {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  max-height: 23vh;
+  overflow: auto;
+}
+.queued-files p {
+  width: 100%;
+  font-size: 12px;
 }

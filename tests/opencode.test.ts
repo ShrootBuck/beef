@@ -161,3 +161,20 @@ test("only the five search keys pass through the provider allowlist", () => {
     keys,
   );
 });
+
+test("OpenCode forwards inline image data to a multimodal provider", async (t) => {
+  let payload = "";
+  await localProvider(t, async (req, res) => {
+    for await (const chunk of req) payload += chunk;
+    respond(res, null, "ok");
+  });
+  const uri =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAIAAAACUFjqAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAFElEQVQYlWP4z8CABzGMSjNgCQMAt8pjnanKDKUAAAAASUVORK5CYII=";
+  await generateOpenCode({
+    system: "Review",
+    prompt: "photo",
+    files: [{ name: "pic.png", uri }],
+    signal: AbortSignal.timeout(8000),
+  });
+  assert.ok(payload.includes(uri), payload.slice(-700));
+});

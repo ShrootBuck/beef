@@ -21,7 +21,11 @@ export async function configureProvider(home, port) {
           models: {
             mock: {
               name: "Mock",
-              capabilities: { tools: true, input: ["text"], output: ["text"] },
+              capabilities: {
+                tools: true,
+                input: ["text", "image"],
+                output: ["text"],
+              },
               limit: { context: 100000, output: 10000 },
             },
           },
@@ -71,7 +75,7 @@ if (import.meta.main) {
   const port = 4228;
   const model = await configureProvider(home, port);
   const message =
-    "Mia’s got a point. Jay, would you take the smaller room at the same price? If you’d rather keep the bigger one, figure out what you’d pay to keep it and knock that amount off Mia’s share.";
+    "Mia’s got a point. Jay, would you take the smaller room at the *same price*? If you’d rather keep the bigger one, figure out what you’d pay to keep it and knock that amount off Mia’s share.";
   createServer(async (req, res) => {
     try {
       let raw = "";
@@ -79,21 +83,14 @@ if (import.meta.main) {
       const { messages } = JSON.parse(raw);
       const done = messages.some(({ role }) => role === "tool");
       if (done) return respond(res, null);
-      const { transcript } = JSON.parse(
-        messages.find((m) => m.role === "user").content,
-      );
-      const latest = transcript.at(-1);
-      if (latest.message === "Rent is unfair.")
-        return respond(res, {
-          message: "Jay, what split do you want?",
-          nextSpeaker: "p1",
-        });
-      respond(
-        res,
-        latest.speaker === "p1"
-          ? { message: "Mia, how do the two rooms compare?", nextSpeaker: "p2" }
-          : { message, nextSpeaker: "p1" },
-      );
+      const input = JSON.stringify(messages);
+      if (
+        input.includes("receipt.png") &&
+        (!input.includes("data:image/jpeg;base64,") ||
+          !input.includes("Rent is 1500"))
+      )
+        return respond(res, { message: "Attachment missing" });
+      respond(res, { message });
     } catch {
       res.writeHead(400).end();
     }

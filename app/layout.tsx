@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import "@fontsource-variable/inter";
 import "@fontsource-variable/manrope";
+import "@pierre/words/styles.css";
 import "./globals.css";
 
 export const viewport: Viewport = {

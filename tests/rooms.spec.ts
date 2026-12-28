@@ -42,7 +42,7 @@ async function send(page: Page, text: string) {
   await button(page, "Send").click();
 }
 
-test("a private invite connects two people with a reply per message and instant passes", async ({
+test("a private invite connects two people with a reply per round and instant passes", async ({
   page: host,
   browser,
   baseURL,
@@ -118,7 +118,7 @@ test("a private invite connects two people with a reply per message and instant 
     await start.click();
 
     const first =
-      "I found the apartment, so I took the bigger room. We both use the rest of the place. I think we should split rent 50/50.";
+      "I found the apartment, so I took the bigger room. We both use the rest of the place. I think we should split rent **50/50**.";
     const second =
       "Your room is twice the size of mine and has its own bathroom. Why should we pay the same?";
     await expect(guest.getByText("Waiting for Jay")).toBeVisible({
@@ -134,19 +134,56 @@ test("a private invite connects two people with a reply per message and instant 
     await expect(composer(guest)).toBeHidden();
     await button(guest, "Room details").click();
     await expect(composer(guest)).toHaveValue(second);
+    await expect(guest.locator("input[type=file]")).toBeHidden();
+    expect(
+      await composer(guest).evaluate((el) => el.clientWidth),
+    ).toBeGreaterThan(150);
+    const receipt = await browser.newPage({
+      viewport: { width: 300, height: 96 },
+    });
+    await receipt.setContent(
+      '<body style="background:#ebe8dc;color:#24232a;font:16px monospace;margin:18px"><b>JUNE RENT</b><hr>Amount paid &nbsp;&nbsp; $1,500.00</body>',
+    );
+    const photo = await receipt.screenshot();
+    await receipt.close();
+    await host.locator("input[type=file]").setInputFiles([
+      { name: "receipt.png", mimeType: "image/png", buffer: photo },
+      {
+        name: "rent.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from("Rent is 1500"),
+      },
+    ]);
+    await capture(host, "queued");
     await send(host, first);
-    await expect(guest.getByText(first)).toBeVisible({ timeout: 15_000 });
+    await expect(guest.getByRole("link", { name: /rent.txt/ })).toHaveAttribute(
+      "href",
+      /^blob:/,
+      { timeout: 15000 },
+    );
+    await expect(guest.locator("article img")).toHaveJSProperty(
+      "complete",
+      true,
+    );
     await expect(
-      guest.getByText("Mia, how do the two rooms compare?"),
-    ).toBeVisible({ timeout: 15000 });
+      guest.locator("article strong").filter({ hasText: "50/50" }),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(guest.getByText("· Next up Jay")).toBeVisible();
     await expect(composer(guest)).toHaveValue(second);
     await expect(button(guest, "Send")).toBeEnabled();
+    await capture(guest, "attachments");
     await button(guest, "Send").click();
     const reply =
       "Mia’s got a point. Jay, would you take the smaller room at the same price?";
     for (const page of [host, guest]) {
       await expect(page.getByText(second)).toBeVisible({ timeout: 15_000 });
-      await expect(page.getByText(reply)).toBeVisible({ timeout: 60_000 });
+      await expect(page.locator(".beef-post .chat-message")).toContainText(
+        reply,
+        { timeout: 60_000 },
+      );
+      await expect(page.locator(".beef-post .chat-message em")).toHaveText(
+        "same price",
+      );
       await expect(page.getByText(/^Round \d+$/)).toHaveCount(0);
     }
     await expect(composer(host)).toBeEditable();
@@ -164,7 +201,9 @@ test("a private invite connects two people with a reply per message and instant 
     await expect(composer(host)).toHaveValue("Saving this for later.");
     await host.reload();
     await expect(composer(host)).toBeEditable();
-    await expect(host.getByText(reply)).toHaveCount(1);
+    await expect(
+      host.locator(".beef-post .chat-message").filter({ hasText: reply }),
+    ).toHaveCount(1);
     const result = await host.request.post("/api/rooms", {
       headers: { origin },
       data: { op: "read", id },
@@ -172,15 +211,14 @@ test("a private invite connects two people with a reply per message and instant 
     await expect(result).toBeOK();
     const room: Room = await result.json();
     expect(room.state).toBe("active");
-    expect(room.round).toBe(5);
+    expect(room.round).toBe(3);
     expect(room.currentId).toBe(room.members[0].id);
     expect(room.history).toMatchObject([
       { kind: "turn", round: 1, text: first },
+      { kind: "turn", round: 1, text: second },
       { kind: "verdict", round: 1 },
-      { kind: "turn", round: 2, text: second },
-      { kind: "verdict", round: 2 },
-      { kind: "turn", round: 3, text: null },
-      { kind: "turn", round: 4, text: null },
+      { kind: "turn", round: 2, text: null },
+      { kind: "turn", round: 2, text: null },
     ]);
   } finally {
     await mobile.close();
@@ -252,11 +290,6 @@ test("test owners follow the speaker automatically while participant links stay 
   await select.selectOption({ label: "Jay" });
   await expect(composer(page)).toHaveValue("Jay’s draft");
   await send(page, "Rent is unfair.");
-  await expect(page.getByText("Jay, what split do you want?")).toBeVisible({
-    timeout: 15000,
-  });
-  await expect(selected).toHaveText("Jay");
-  await send(page, "I have the bigger room but rent should be equal.");
   await expect(selected).toHaveText("Mia", { timeout: 15000 });
   await expect(composer(page)).toHaveValue("Mia’s draft");
   await page.reload();

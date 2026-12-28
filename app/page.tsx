@@ -32,8 +32,9 @@ function Info({ sheet }: { sheet: "guide" | "privacy" }) {
         </p>
         <p>
           Beef stores messages on its server and sends the conversation to its
-          AI provider (OpenAI by default). Search providers may receive web
-          queries. Avoid sharing sensitive details.
+          AI provider (OpenAI by default), including file details, supported
+          images and text excerpts. Search providers may receive web queries.
+          Avoid sharing sensitive details.
         </p>
         <p>Closing a room pauses it and keeps its history for members.</p>
       </>
@@ -50,12 +51,12 @@ function Info({ sheet }: { sheet: "guide" | "privacy" }) {
         [
           MessagesSquare,
           "Take turns",
-          "The host goes first. You can write ahead and send on your turn, or skip. After a minute, the host can pass a turn. Everyone sees when that happens.",
+          "The host starts, then everyone else goes in join order. You can write ahead and send on your turn, or skip. After a minute, the host can pass a turn. Everyone sees when that happens.",
         ],
         [
           Mark,
           "Hear from Beef",
-          "Beef responds to each message and picks who speaks next. It can check facts, challenge an argument or ask you to clarify.",
+          "Beef replies once everyone has spoken or passed. If everyone passes, it stays quiet. It can check facts, challenge an argument or ask you to clarify.",
         ],
       ].map(([Icon, title, body]) => (
         <div key={String(title)} className="step">

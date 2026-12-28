@@ -5,12 +5,21 @@ export class RequestError extends Error {
     this.status = status;
   }
 }
-export async function api<T>(data: object, signal?: AbortSignal): Promise<T> {
-  const timeout = AbortSignal.timeout(12000);
+export async function api<T>(
+  data: object,
+  signal?: AbortSignal,
+  files?: File[],
+): Promise<T> {
+  const form = files?.length ? new FormData() : null;
+  if (form) {
+    form.set("command", JSON.stringify(data));
+    for (const file of files ?? []) form.append("file", file);
+  }
+  const timeout = AbortSignal.timeout(form ? 120000 : 12000);
   const res = await fetch("/api/rooms", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(data),
+    headers: form ? undefined : { "Content-Type": "application/json" },
+    body: form ?? JSON.stringify(data),
     signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
   });
   if (res.status === 401) window.location.reload();

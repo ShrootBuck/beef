@@ -14,13 +14,21 @@ import {
   list,
   preview,
   RoomError,
+  readAttachment,
   seatFor,
+  type Upload,
 } from "@/lib/rooms";
-import type { Profile } from "@/lib/types";
+import { maxBytes, type Profile, uploadError } from "@/lib/types";
 
 const name = z.string().trim().min(1).max(32);
 const invite = z.string().max(128);
 const command = z.discriminatedUnion("op", [
+  z.object({
+    op: z.literal("file"),
+    id: z.uuid(),
+    file: z.uuid(),
+    seat: z.string().max(64).optional(),
+  }),
   z.object({ op: z.literal("profile") }),
   z.object({
     op: z.literal("create"),
@@ -57,25 +65,67 @@ const command = z.discriminatedUnion("op", [
       z.object({ type: z.literal("kick"), userId: z.string().max(128) }),
       z.object({
         type: z.literal("send"),
-        text: z.string().trim().min(1).max(5000),
+        text: z.string().trim().max(5000),
       }),
     ]),
   }),
 ]);
 
 async function handle(req: Request) {
+  const type = req.headers.get("content-type") ?? "";
+  const multipart = type.startsWith("multipart/form-data");
   if (
     req.headers.get("origin") !== authOrigin() ||
-    !req.headers.get("content-type")?.startsWith("application/json")
+    (!multipart && !type.startsWith("application/json"))
   )
     throw new RoomError("Invalid request origin.", 403);
-  if (Number(req.headers.get("content-length")) > 40000)
+  const length = Number(req.headers.get("content-length"));
+  if ((multipart && !length) || length > (multipart ? maxBytes + 65536 : 40000))
     throw new RoomError("Request too large.", 413);
-  const parsed = command.safeParse(await req.json().catch(() => null));
+  const form = multipart ? await req.formData().catch(() => null) : null;
+  const raw = form?.get("command");
+  const payload = multipart
+    ? typeof raw === "string" && raw.length <= 40000
+      ? await new Response(raw).json().catch(() => null)
+      : null
+    : await req.json().catch(() => null);
+  const parsed = command.safeParse(payload);
   if (!parsed.success)
     throw new RoomError("Check the details and try again.", 400);
   const input = parsed.data;
   const user = await currentUser(req.headers);
+  if (input.op === "file") {
+    const actor = input.seat ? seatFor(input.id, input.seat) : user?.id;
+    if (!actor) throw new RoomError("Sign in to download.", 401);
+    return new Response(
+      new Uint8Array(readAttachment(actor, input.id, input.file)),
+      {
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "Content-Disposition": "attachment",
+          "Cache-Control": "private, no-store",
+        },
+      },
+    );
+  }
+  let uploads: Upload[] = [];
+  if (form) {
+    if (input.op !== "act" || input.action.type !== "send")
+      throw new RoomError("Attach files to messages only.", 400);
+    const files = form
+      .getAll("file")
+      .filter((f): f is File => typeof f !== "string");
+    const error = uploadError(files);
+    if (error || !files.length)
+      throw new RoomError(error ?? "Missing file.", 400);
+    uploads = await Promise.all(
+      files.map(async (f) => ({
+        name: f.name,
+        mime: f.type.toLowerCase().slice(0, 100),
+        bytes: new Uint8Array(await f.arrayBuffer()),
+      })),
+    );
+  }
   if (input.op === "profile")
     return {
       user: user ? { id: user.id, name: user.name.slice(0, 32) } : null,
@@ -95,7 +145,7 @@ async function handle(req: Request) {
     const room =
       input.op === "read"
         ? get(seat, input.id, input.version)
-        : act(seat, input.id, input.version, input.action);
+        : act(seat, input.id, input.version, input.action, uploads);
     if (!room) return null;
     delete room.links;
     return { ...room, seat };
@@ -119,12 +169,13 @@ async function handle(req: Request) {
     case "read":
       return get(user.id, input.id, input.version);
     case "act":
-      return act(user.id, input.id, input.version, input.action);
+      return act(user.id, input.id, input.version, input.action, uploads);
   }
 }
 export async function POST(req: Request) {
   try {
     const result = await handle(req);
+    if (result instanceof Response) return result;
     if (result && "history" in result) result.serverTime = Date.now();
     return Response.json(result, {
       headers: { "Cache-Control": "private, no-store" },

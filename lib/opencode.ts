@@ -16,6 +16,7 @@ type Generation = {
   /** Trusted application instructions only. Pass all room data via prompt. */
   system: string;
   prompt: string;
+  files?: { name: string; uri: string }[];
   signal?: AbortSignal;
   webSearch?: boolean;
   schema?: Record<string, unknown>;
@@ -350,7 +351,14 @@ export async function generateOpenCode(input: Generation) {
       input.prompt,
       "No valid result received. Submit your complete response using beef_submit now.",
     ]) {
-      await client.session.prompt({ sessionID, text }, { signal });
+      await client.session.prompt(
+        {
+          sessionID,
+          text,
+          files: text === input.prompt ? input.files : undefined,
+        },
+        { signal },
+      );
       await client.experimental.session.wait({ sessionID }, { signal });
       const snapshot = await client.experimental.session.export(
         { sessionID },

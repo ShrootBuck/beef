@@ -4,12 +4,14 @@ import { join as joinPath } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   type Action,
+  type Attachment,
   type Entry,
   HOST_PASS_DELAY_MS,
   type Person,
   type Preview,
   type Room,
   type RoomSummary,
+  uploadError,
   type Verdict,
 } from "./types.ts";
 
@@ -72,6 +74,11 @@ function database() {
       CHECK ((userId IS NULL) = (verdict IS NOT NULL)),
       UNIQUE(roomId, round, userId)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS attachments(
+      id TEXT PRIMARY KEY, entry INTEGER NOT NULL REFERENCES entries(position),
+      name TEXT NOT NULL,mime TEXT NOT NULL,content BLOB NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS byEntry ON attachments(entry);
     CREATE UNIQUE INDEX IF NOT EXISTS oneVerdict ON entries(roomId, round) WHERE userId IS NULL;
     CREATE INDEX IF NOT EXISTS timeline ON entries(roomId, position);
   `);
@@ -203,23 +210,47 @@ function summary(row: Row, members: Person[]): RoomSummary {
 function room(db: DatabaseSync, row: Row, viewer: string | null): Room {
   const members = participants(db, row.id);
   const info = summary(row, members);
+  const files = new Map<number, Attachment[]>();
+  for (const attachment of db
+    .prepare(
+      "SELECT a.id,entry,name,mime,length(content) AS size FROM attachments a JOIN entries e ON a.entry=e.position WHERE e.roomId=? ORDER BY a.rowid",
+    )
+    .all(row.id) as (Attachment & { entry: number })[]) {
+    const { entry, ...file } = attachment;
+    const group = files.get(entry) ?? [];
+    group.push(file);
+    files.set(entry, group);
+  }
   const history = db
     .prepare(`
-    SELECT round, at, userId, message, verdict, hostPassed FROM entries WHERE roomId=? ORDER BY position
+    SELECT position, round, at, userId, message, verdict, hostPassed FROM entries WHERE roomId=? ORDER BY position
   `)
     .all(row.id)
-    .map(({ round, at, userId, message, verdict, hostPassed }): Entry => {
-      const stamp = { round: Number(round), at: Number(at) };
-      return userId === null
-        ? { ...stamp, kind: "verdict", verdict: JSON.parse(String(verdict)) }
-        : {
-            ...stamp,
-            kind: "turn",
-            userId: String(userId),
-            text: message as string | null,
-            ...(hostPassed ? { hostPassed: true } : {}),
-          };
-    });
+    .map(
+      ({
+        position,
+        round,
+        at,
+        userId,
+        message,
+        verdict,
+        hostPassed,
+      }): Entry => {
+        const stamp = { round: Number(round), at: Number(at) };
+        return userId === null
+          ? { ...stamp, kind: "verdict", verdict: JSON.parse(String(verdict)) }
+          : {
+              ...stamp,
+              kind: "turn",
+              ...(files.has(Number(position))
+                ? { attachments: files.get(Number(position)) }
+                : {}),
+              userId: String(userId),
+              text: message as string | null,
+              ...(hostPassed ? { hostPassed: true } : {}),
+            };
+      },
+    );
   return {
     ...info,
     ...(info.test && members[0].id === viewer
@@ -337,18 +368,31 @@ export function join(user: Person, invite: string): Room {
   });
 }
 
-// Keep the existing round column as an exchange counter for history and leases.
-function advance(row: Row, turn: number) {
+function beginRound(row: Row) {
   row.round++;
-  row.turn = turn;
+  row.turn = 0;
   row.state = "active";
 }
 
+export function readAttachment(userId: string, id: string, file: string) {
+  return transaction("read", (db) => {
+    forMember(db, userId, id);
+    const item = db
+      .prepare(
+        "SELECT content FROM attachments a JOIN entries e ON a.entry=e.position WHERE a.id=? AND e.roomId=?",
+      )
+      .get(file, id);
+    if (!item) throw new RoomError("File not found.", 404);
+    return item.content as Uint8Array;
+  });
+}
+export type Upload = { name: string; mime: string; bytes: Uint8Array };
 export function act(
   userId: string,
   id: string,
   version: number,
   action: Action,
+  uploads: Upload[] = [],
 ): Room | null {
   return transaction("write", (db) => {
     const row = forMember(db, userId, id);
@@ -373,7 +417,7 @@ export function act(
         requireLobby();
         if (members.length < 2)
           throw new RoomError("Wait for someone else to join.");
-        advance(row, 0);
+        beginRound(row);
         break;
       case "rotate":
         requireHost();
@@ -414,13 +458,45 @@ export function act(
         } else if (row.state !== "active" || userId !== speaker) {
           throw new RoomError("It's not your turn.");
         }
+        const error = uploadError(
+          uploads.map((f) => ({ size: f.bytes.byteLength })),
+        );
+        if (error) throw new RoomError(error, 400);
         const text =
-          action.type === "send" ? field(action.text, "Message", 5000) : null;
-        db.prepare(
-          "INSERT INTO entries(roomId,round,at,userId,message,hostPassed) VALUES(?,?,?,?,?,?)",
-        ).run(row.id, row.round, now, speaker, text, Number(hostPassed));
-        if (text === null) advance(row, (row.turn + 1) % members.length);
-        else row.state = "pending";
+          action.type === "send"
+            ? uploads.length && !action.text.trim()
+              ? ""
+              : field(action.text, "Message", 5000)
+            : null;
+        const entry = db
+          .prepare(
+            "INSERT INTO entries(roomId,round,at,userId,message,hostPassed) VALUES(?,?,?,?,?,?)",
+          )
+          .run(row.id, row.round, now, speaker, text, Number(hostPassed));
+        if (action.type === "send")
+          for (const file of uploads) {
+            db.prepare("INSERT INTO attachments VALUES(?,?,?,?,?)").run(
+              randomUUID(),
+              entry.lastInsertRowid,
+              field(file.name, "Filename", 255),
+              file.mime,
+              file.bytes,
+            );
+          }
+        if (row.turn + 1 < members.length) {
+          row.turn++;
+        } else if (
+          text !== null ||
+          db
+            .prepare(
+              "SELECT 1 FROM entries WHERE roomId=? AND round=? AND message IS NOT NULL LIMIT 1",
+            )
+            .get(row.id, row.round)
+        ) {
+          row.state = "pending";
+        } else {
+          beginRound(row);
+        }
         break;
       }
       case "close":
@@ -466,7 +542,7 @@ export function claim(): Room | null {
 export function finish(
   id: string,
   version: number,
-  verdict: (Verdict & { nextId: string }) | null,
+  verdict: Verdict | null,
 ): void {
   transaction("write", (db) => {
     const row = db
@@ -475,10 +551,7 @@ export function finish(
       )
       .get(id, version) as Row | undefined;
     if (!row) return;
-    const turn = participants(db, id).findIndex(
-      (m) => m.id === verdict?.nextId,
-    );
-    if (verdict && turn >= 0) {
+    if (verdict) {
       db.prepare(
         "INSERT INTO entries(roomId,round,at,verdict) VALUES(?,?,?,?)",
       ).run(
@@ -487,7 +560,7 @@ export function finish(
         Date.now(),
         JSON.stringify({ message: verdict.message }),
       );
-      advance(row, turn);
+      beginRound(row);
     } else {
       row.state = "failed";
     }

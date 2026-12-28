@@ -1,4 +1,5 @@
 "use client";
+import { Markdown } from "@pierre/words/react";
 import {
   ArrowLeft,
   Check,
@@ -21,6 +22,7 @@ import {
 } from "react";
 import type { Action, Person, Room } from "@/lib/types";
 import { api, feedback, invalidLink, poll, RequestError } from "./api";
+import { SharedFile } from "./attachment";
 import { Composer, HostPass } from "./composer";
 import { Avatar, Mark, Waves } from "./graphics";
 import { ConfirmAction } from "./modal";
@@ -238,7 +240,7 @@ function Lobby({ room, act, busy }: { room: Room; act: Act; busy: boolean }) {
           <h2>You’re in</h2>
           <p>
             {room.members[0].name} will start the chat once everyone’s here.
-            Beef will pick who speaks next.
+            You’ll take turns in join order.
           </p>
         </>
       )}
@@ -255,7 +257,7 @@ function Timestamp({ at }: { at: number }) {
   );
 }
 
-function Timeline({ room }: { room: Room }) {
+function Timeline({ room, seat }: { room: Room; seat?: string }) {
   const panel = useRef<HTMLDivElement>(null);
   const sticky = useRef(true);
   const [unread, setUnread] = useState(false);
@@ -273,6 +275,7 @@ function Timeline({ room }: { room: Room }) {
       if (sticky.current && el.clientHeight) el.scrollTop = el.scrollHeight;
     });
     observer.observe(el);
+    if (el.firstElementChild) observer.observe(el.firstElementChild);
     return () => observer.disconnect();
   }, []);
   return (
@@ -295,7 +298,7 @@ function Timeline({ room }: { room: Room }) {
           const name = room.members[pos]?.name;
           return (
             <Fragment key={`${event.round}-${pos}`}>
-              {event.kind === "turn" && !event.text ? (
+              {event.kind === "turn" && event.text === null ? (
                 <p className="skip-line">
                   {event.hostPassed
                     ? `${room.members[0].name} (host) passed ${name}’s turn`
@@ -317,11 +320,26 @@ function Timeline({ room }: { room: Room }) {
                       {!name && <em>AI</em>}
                       <Timestamp at={event.at} />
                     </div>
-                    <p>
+                    {event.kind === "turn" &&
+                      event.attachments?.map((file) => (
+                        <SharedFile
+                          key={file.id}
+                          file={file}
+                          id={room.id}
+                          seat={seat}
+                        />
+                      ))}
+                    <Markdown
+                      mode="static"
+                      className="chat-message"
+                      disallowedElements={["img"]}
+                      lineNumbers={false}
+                      controls={{ code: { download: false, copy: true } }}
+                    >
                       {event.kind === "turn"
-                        ? event.text
+                        ? (event.text ?? "")
                         : event.verdict.message}
-                    </p>
+                    </Markdown>
                   </div>
                 </article>
               )}
@@ -337,8 +355,8 @@ function Timeline({ room }: { room: Room }) {
               <>
                 <h3>Let’s hear it.</h3>
                 <p>
-                  The host goes first. Beef replies to each message and decides
-                  who speaks next.
+                  The host starts. Take turns in join order, then Beef weighs
+                  in.
                 </p>
               </>
             )}
@@ -424,7 +442,7 @@ export function Conversation({
       }, 1200),
     [id, update, seat],
   );
-  async function act(action: Action) {
+  async function act(action: Action, files?: File[]) {
     if (!room || busy) return false;
     setBusy(true);
     setError("");
@@ -434,13 +452,17 @@ export function Conversation({
         (["send", "skip"].includes(action.type)
           ? room.links?.[role]
           : undefined);
-      const next = await api<Room | null>({
-        op: "act",
-        seat: acting,
-        id,
-        version: room.version,
-        action,
-      });
+      const next = await api<Room | null>(
+        {
+          op: "act",
+          seat: acting,
+          id,
+          version: room.version,
+          action,
+        },
+        undefined,
+        files,
+      );
       if (!next) {
         home();
         return true;
@@ -558,7 +580,7 @@ export function Conversation({
             <Lobby key={room.invite} room={room} act={act} busy={busy} />
           ) : (
             <>
-              <Timeline room={room} />
+              <Timeline room={room} seat={seat} />
               <Composer
                 room={room}
                 actor={actor}
