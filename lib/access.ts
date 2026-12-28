@@ -2,9 +2,11 @@
 const OWNER_ONLY = true;
 
 export function canCreate(email: string) {
+  return !OWNER_ONLY || isOwner(email);
+}
+export function isOwner(email: string) {
   return (
-    !OWNER_ONLY ||
-    (!!process.env.BEEF_OWNER_EMAIL &&
-      email.toLowerCase() === process.env.BEEF_OWNER_EMAIL.trim().toLowerCase())
+    !!process.env.BEEF_OWNER_EMAIL &&
+    email.toLowerCase() === process.env.BEEF_OWNER_EMAIL.trim().toLowerCase()
   );
 }

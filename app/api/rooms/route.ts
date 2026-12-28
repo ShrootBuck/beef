@@ -1,12 +1,21 @@
 import { z } from "zod";
-import { canCreate } from "@/lib/access";
+import { canCreate, isOwner } from "@/lib/access";
 import {
   authConfigured,
   authOrigin,
   currentUser,
   devAuthEnabled,
 } from "@/lib/auth";
-import { act, create, get, join, list, preview, RoomError } from "@/lib/rooms";
+import {
+  act,
+  create,
+  get,
+  join,
+  list,
+  preview,
+  RoomError,
+  seatFor,
+} from "@/lib/rooms";
 import type { Profile } from "@/lib/types";
 
 const name = z.string().trim().min(1).max(32);
@@ -16,6 +25,7 @@ const command = z.discriminatedUnion("op", [
   z.object({
     op: z.literal("create"),
     name,
+    others: z.array(name).min(1).optional(),
     title: z.string().trim().min(1).max(120),
   }),
   z.object({ op: z.literal("preview"), invite }),
@@ -23,11 +33,13 @@ const command = z.discriminatedUnion("op", [
   z.object({
     op: z.literal("read"),
     id: z.uuid(),
+    seat: z.string().min(1).max(64).optional(),
     version: z.int().optional(),
   }),
   z.object({
     op: z.literal("act"),
     id: z.uuid(),
+    seat: z.string().min(1).max(64).optional(),
     version: z.int(),
     action: z.discriminatedUnion("type", [
       z.object({
@@ -66,17 +78,39 @@ async function handle(req: Request) {
   if (input.op === "profile")
     return {
       user: user ? { id: user.id, name: user.name.slice(0, 32) } : null,
+      owner: !!user && isOwner(user.email),
       canCreate: !!user && canCreate(user.email),
       configured: authConfigured(),
       dev: devAuthEnabled(),
       rooms: user ? list(user.id) : [],
     } satisfies Profile;
+  if ((input.op === "read" || input.op === "act") && input.seat) {
+    const seat = seatFor(input.id, input.seat);
+    if (
+      input.op === "act" &&
+      !["send", "skip", "retry"].includes(input.action.type)
+    )
+      throw new RoomError("Host access required.", 403);
+    const room =
+      input.op === "read"
+        ? get(seat, input.id)
+        : act(seat, input.id, input.version, input.action);
+    if (!room || room.version === input.version) return null;
+    delete room.links;
+    return { ...room, seat };
+  }
   if (!user) throw new RoomError("Sign in again to continue.", 401);
   switch (input.op) {
     case "create":
       if (!canCreate(user.email))
         throw new RoomError("Only the site owner can create rooms.", 403);
-      return create({ id: user.id, name: input.name }, input.title);
+      if (input.others && !isOwner(user.email))
+        throw new RoomError("Only the owner can create test rooms.", 403);
+      return create(
+        { id: user.id, name: input.name },
+        input.title,
+        input.others,
+      );
     case "preview":
       return preview(user.id, input.invite);
     case "join":

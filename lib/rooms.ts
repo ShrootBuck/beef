@@ -56,6 +56,10 @@ function database() {
       UNIQUE(id, roomId)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS joinOrder ON members(roomId, position);
+    CREATE TABLE IF NOT EXISTS seats (
+      roomId TEXT NOT NULL REFERENCES rooms(id), member TEXT NOT NULL, token TEXT UNIQUE NOT NULL,
+      PRIMARY KEY(roomId,member)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS entries (
       position INTEGER PRIMARY KEY,
       roomId TEXT NOT NULL REFERENCES rooms(id),
@@ -149,6 +153,9 @@ function summary(row: Row, members: Person[]): RoomSummary {
     state,
     round: row.round,
     currentId: state === "active" ? members[row.turn].id : null,
+    ...(database().prepare("SELECT 1 FROM seats WHERE roomId=?").get(row.id)
+      ? { test: true }
+      : {}),
     updated: row.updated,
   };
 }
@@ -174,6 +181,16 @@ function room(db: DatabaseSync, row: Row, viewer: string | null): Room {
     });
   return {
     ...info,
+    ...(info.test && members[0].id === viewer
+      ? {
+          links: Object.fromEntries(
+            db
+              .prepare("SELECT member,token FROM seats WHERE roomId=?")
+              .all(row.id)
+              .map((s) => [String(s.member), String(s.token)]),
+          ),
+        }
+      : {}),
     version: row.version,
     history,
     ...(info.state === "lobby" && members[0].id === viewer
@@ -200,17 +217,45 @@ export function get(userId: string, id: string): Room {
   );
 }
 
-export function create(user: Person, title: string): Room {
+export function create(user: Person, title: string, others?: string[]): Room {
   return transaction("write", (db) => {
     const id = randomUUID();
     db.prepare(
       "INSERT INTO rooms(id,title,invite,updated) VALUES(?,?,?,?)",
     ).run(id, field(title, "Title", 120), token(), Date.now());
     addMember(db, id, user);
+    if (others) {
+      const people = [
+        user,
+        ...others.map((name) => ({ id: randomUUID(), name })),
+      ];
+      if (
+        !others.length ||
+        new Set(people.map((p) => p.name.trim().toLowerCase())).size !==
+          people.length
+      )
+        throw new RoomError("Choose distinct names for each participant.", 400);
+      for (const person of people) {
+        if (person !== user) addMember(db, id, person);
+        db.prepare("INSERT INTO seats VALUES(?,?,?)").run(
+          id,
+          person.id,
+          token(),
+        );
+      }
+      db.prepare("UPDATE rooms SET state='active',round=1 WHERE id=?").run(id);
+    }
     return room(db, forMember(db, user.id, id), user.id);
   });
 }
 
+export function seatFor(id: string, key: string) {
+  const row = database()
+    .prepare("SELECT member FROM seats WHERE roomId=? AND token=?")
+    .get(id, key);
+  if (!row) throw new RoomError("Invalid participant link.", 404);
+  return String(row.member);
+}
 export function preview(userId: string, invite: string): Preview {
   return transaction("read", (db) => {
     const { row, members, joined } = byInvite(db, userId, invite);

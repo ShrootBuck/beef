@@ -37,7 +37,7 @@ function Members({
   busy: boolean;
 }) {
   const lobby = room.state === "lobby";
-  const host = room.members[0].id === user.id;
+  const host = !room.seat && room.members[0].id === user.id;
   const turns = room.history.filter(
     (e) => e.round === room.round && e.kind === "turn",
   );
@@ -53,7 +53,7 @@ function Members({
             <div className="who">
               <b>
                 {person.name}
-                {user.id === person.id && " (you)"}
+                {!room.links && user.id === person.id && " (you)"}
               </b>
               <small className={current ? "active" : ""}>
                 {current
@@ -290,10 +290,12 @@ function Timeline({ room }: { room: Room }) {
 }
 
 export function Conversation({
+  seat,
   id,
   user,
   home,
 }: {
+  seat?: string;
   id: string;
   user: Person;
   home: () => void;
@@ -304,6 +306,8 @@ export function Conversation({
   const [offline, setOffline] = useState(false);
   const [draft, setDraft] = useState("");
   const [details, setDetails] = useState(false);
+  const [role, setRole] = useState(user.id);
+  const [copied, setCopied] = useState("");
   const version = useRef(0);
   const update = useCallback((next: Room) => {
     if (next.version > version.current) {
@@ -319,6 +323,7 @@ export function Conversation({
       try {
         const next = await api<Room | null>({
           op: "read",
+          seat,
           id,
           version: version.current,
         });
@@ -341,14 +346,20 @@ export function Conversation({
       stopped = true;
       clearTimeout(timer);
     };
-  }, [id, update]);
+  }, [id, update, seat]);
   async function act(action: Action) {
     if (!room || busy) return;
     setBusy(true);
     setError("");
     try {
+      const acting =
+        seat ??
+        (["send", "skip"].includes(action.type)
+          ? room.links?.[role]
+          : undefined);
       const next = await api<Room | null>({
         op: "act",
+        seat: acting,
         id,
         version: room.version,
         action,
@@ -357,7 +368,9 @@ export function Conversation({
         home();
         return;
       }
-      update(next);
+      update(
+        room.links ? { ...next, links: room.links, seat: undefined } : next,
+      );
       if (action.type === "send" || action.type === "skip") setDraft("");
       setDetails(false);
     } catch (e) {
@@ -373,7 +386,19 @@ export function Conversation({
         <a href="#rooms">Back to rooms</a>
       </main>
     );
-  const mine = room.currentId === user.id;
+  const actor = room.seat ?? role;
+  const mine = room.currentId === actor;
+  const person = room.members.find((m) => m.id === actor);
+  async function copyRole() {
+    const url = `${location.origin}/#play/${id}/${room?.links?.[actor]}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopied(actor);
+      setTimeout(() => setCopied(""), 2000);
+    } catch {
+      window.prompt("Copy participant link", url);
+    }
+  }
   const speaker = room.members.find((m) => m.id === room.currentId);
   const lobby = room.state === "lobby";
   function send() {
@@ -406,6 +431,37 @@ export function Conversation({
           )}
         </button>
       </div>
+      {room.test && (
+        <div className="role-bar">
+          <span>Test room</span>
+          {room.links ? (
+            <>
+              <select
+                aria-label="Switch participant"
+                disabled={busy}
+                value={role}
+                onChange={(e) => {
+                  setRole(e.target.value);
+                  setDraft("");
+                  setCopied("");
+                }}
+              >
+                {room.members.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}
+                  </option>
+                ))}
+              </select>
+              <button type="button" onClick={copyRole}>
+                <Copy />
+                {copied === role ? "Copied" : "Copy link"}
+              </button>
+            </>
+          ) : (
+            <b>Playing as {person?.name}</b>
+          )}
+        </div>
+      )}
       <div className="room-body">
         <section className={details ? "covered" : ""}>
           {lobby ? (
@@ -493,7 +549,12 @@ export function Conversation({
           )}
         </section>
         <aside className={details ? "show" : ""}>
-          <Members room={room} user={user} act={act} busy={busy} />
+          <Members
+            room={room}
+            user={room.seat && person ? person : user}
+            act={act}
+            busy={busy}
+          />
         </aside>
       </div>
       {(error || offline) && (

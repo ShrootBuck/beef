@@ -158,11 +158,13 @@ function Landing({
 }
 
 function RoomForm({
+  owner,
   user,
   preview,
   token,
   open,
 }: {
+  owner?: boolean;
   user: Person;
   preview?: Preview;
   token?: string;
@@ -170,6 +172,8 @@ function RoomForm({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [testing, setTesting] = useState(false);
+  const [names, setNames] = useState([""]);
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setBusy(true);
@@ -178,6 +182,7 @@ function RoomForm({
       open(
         await api<Room>({
           ...data,
+          others: testing ? names : undefined,
           op: preview ? "join" : "create",
           invite: token,
         }),
@@ -219,6 +224,55 @@ function RoomForm({
           pattern=".*\S.*"
         />
       </label>
+      {owner && (
+        <>
+          <label className="test-mode">
+            <input
+              type="checkbox"
+              checked={testing}
+              onChange={(e) => setTesting(e.target.checked)}
+            />
+            Test room
+          </label>
+          {testing && (
+            <>
+              {names.map((name, i) => (
+                <label key={`seat-${i + 2}`}>
+                  Participant {i + 2}
+                  <input
+                    required
+                    maxLength={32}
+                    pattern=".*\S.*"
+                    value={name}
+                    onChange={(e) =>
+                      setNames(
+                        names.map((n, j) => (i === j ? e.target.value : n)),
+                      )
+                    }
+                  />
+                </label>
+              ))}
+              <div className="test-actions">
+                <button type="button" onClick={() => setNames([...names, ""])}>
+                  + Add participant
+                </button>
+                {names.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setNames(names.slice(0, -1))}
+                  >
+                    Remove last
+                  </button>
+                )}
+              </div>
+              <p>
+                Starts immediately. Switch participants or copy a link for each
+                one. Anyone with a link can play that role.
+              </p>
+            </>
+          )}
+        </>
+      )}
       <p className="hint">
         Everyone in this room can see your name and messages. Beef uses AI and
         can search the web.
@@ -290,6 +344,7 @@ function Dashboard({
               <div>
                 <h3>{room.title}</h3>
                 <small>
+                  {room.test && "Test room · "}
                   {room.members.length}{" "}
                   {room.members.length === 1 ? "person" : "people"}
                 </small>
@@ -312,10 +367,11 @@ export default function Home() {
   const [route, setRoute] = useState("");
   const [error, setError] = useState("");
   const [preview, setPreview] = useState<Preview>();
-  const [kind, key] = route.slice(1).split("/");
+  const [kind, key, seat] = route.slice(1).split("/");
   const user = profile?.user;
   const loggedIn = !!user;
-  const inRoom = user && kind === "room" && key;
+  const playing = kind === "play" && key && seat;
+  const inRoom = playing || (user && kind === "room" && key);
   useEffect(() => {
     const saved = sessionStorage.getItem("beef-invite");
     if (!location.hash && saved?.startsWith("#join/"))
@@ -403,7 +459,15 @@ export default function Home() {
           )}
         </nav>
       </header>
-      {!user ? (
+      {playing ? (
+        <Conversation
+          key={seat}
+          seat={seat}
+          id={key}
+          user={{ id: "", name: "" }}
+          home={home}
+        />
+      ) : !user ? (
         <Landing profile={profile} invite={kind === "join"} error={error} />
       ) : inRoom ? (
         <Conversation key={key} id={key} user={user} home={home} />
@@ -437,7 +501,7 @@ export default function Home() {
       {sheet && (
         <Modal close={() => setSheet(null)}>
           {sheet === "new" && user ? (
-            <RoomForm user={user} open={open} />
+            <RoomForm owner={profile.owner} user={user} open={open} />
           ) : sheet === "account" && user ? (
             <>
               <h2>{user.name}</h2>

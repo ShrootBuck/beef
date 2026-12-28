@@ -150,3 +150,67 @@ test("a private invite connects two people through a mediated round and a skippe
     await mobile.close();
   }
 });
+
+test("test rooms support switching and isolated participant links", async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  const origin = new URL(baseURL ?? "").origin;
+  if (new URL(origin).hostname !== "localhost") throw Error("Local only");
+  await page.goto("/");
+  await localLogin(
+    page,
+    "Jay",
+    process.env.BEEF_OWNER_EMAIL ?? "jay@example.com",
+  );
+  await page.reload();
+  await button(page, "New room").click();
+  await page.getByLabel("Topic").fill("Should we split rent equally?");
+  await page.getByLabel("Test room").check();
+  await page.getByLabel("Participant 2").fill("Mia");
+  await capture(page, "test-create");
+  await button(page, "Create room").click();
+  const select = page.getByLabel("Switch participant");
+  await expect(select).toBeVisible();
+  await page
+    .context()
+    .grantPermissions(["clipboard-read", "clipboard-write"], { origin });
+  await button(page, "Copy link").click();
+  const first = await page.evaluate(() => navigator.clipboard.readText());
+  const [, id, seat] = first.split("#play/").join("/").split("/").slice(-3);
+  const guest = await browser.newPage();
+  const post = (data: object) =>
+    guest.request.post(`${origin}/api/rooms`, { headers: { origin }, data });
+  const view = await (await post({ op: "read", id, seat })).json();
+  expect(view.links).toBeUndefined();
+  expect((await post({ op: "read", id })).status()).toBe(401);
+  expect(
+    (
+      await post({
+        op: "act",
+        id,
+        seat,
+        version: view.version,
+        action: { type: "close" },
+      })
+    ).status(),
+  ).toBe(403);
+  await send(page, "I have the bigger room but rent should be equal.");
+  await select.selectOption({ label: "Mia" });
+  await expect(composer(page)).toBeEditable();
+  await button(page, "Copy link").click();
+  await expect(button(page, "Copied")).toBeVisible();
+  const second = await page.evaluate(() => navigator.clipboard.readText());
+  expect(second).not.toBe(first);
+  await guest.goto(second);
+  await expect(guest.getByText("Playing as Mia")).toBeVisible();
+  await send(guest, "My room is half the size.");
+  await expect(page.getByText(/Mia’s got a point/)).toBeVisible({
+    timeout: 15000,
+  });
+  await select.selectOption({ label: "Jay" });
+  await expect(composer(page)).toBeEditable();
+  await capture(page, "test-room");
+  await guest.close();
+});

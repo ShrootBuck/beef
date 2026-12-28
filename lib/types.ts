@@ -11,9 +11,12 @@ export type RoomSummary = {
   round: number;
   currentId: string | null;
   state: "lobby" | "active" | "pending" | "failed" | "closed";
+  test?: boolean;
   updated: number;
 };
 export type Room = RoomSummary & {
+  links?: Record<string, string>;
+  seat?: string;
   history: Entry[];
   invite?: string;
   version: number;
@@ -39,6 +42,7 @@ export type Preview = {
 };
 export type Profile = {
   user: Person | null;
+  owner: boolean;
   canCreate: boolean;
   configured: boolean;
   dev: boolean;

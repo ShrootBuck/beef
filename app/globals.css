@@ -987,3 +987,45 @@ time {
     opacity: 0.5;
   }
 }
+.test-mode,
+.role-bar,
+.test-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.test-mode input {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.test-actions {
+  justify-content: space-between;
+  margin-top: 14px;
+}
+.test-actions button,
+.role-bar span {
+  color: var(--accent);
+  font-size: 13px;
+}
+.role-bar {
+  margin: 0 12px 14px;
+  font-size: 14px;
+}
+.role-bar select {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel);
+  padding: 8px 12px;
+  min-width: 0;
+  max-width: 45%;
+  font: inherit;
+}
+.role-bar button {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.role-bar b {
+  overflow-wrap: anywhere;
+}
