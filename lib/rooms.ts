@@ -292,9 +292,10 @@ export function join(user: Person, invite: string): Room {
   });
 }
 
-function nextRound(row: Row) {
+// Keep the existing round column as an exchange counter for history and leases.
+function advance(row: Row, turn: number) {
   row.round++;
-  row.turn = 0;
+  row.turn = turn;
   row.state = "active";
 }
 
@@ -311,15 +312,8 @@ function takeTurn(
   db.prepare(
     "INSERT INTO entries(roomId,round,at,userId,message) VALUES(?,?,?,?,?)",
   ).run(row.id, row.round, Date.now(), userId, text);
-  row.turn++;
-  if (row.turn < members.length) return;
-  const spoke = db
-    .prepare(
-      "SELECT 1 FROM entries WHERE roomId=? AND round=? AND message IS NOT NULL LIMIT 1",
-    )
-    .get(row.id, row.round);
-  if (spoke) row.state = "pending";
-  else nextRound(row);
+  if (text === null) advance(row, (row.turn + 1) % members.length);
+  else row.state = "pending";
 }
 
 export function act(
@@ -351,7 +345,7 @@ export function act(
         requireLobby();
         if (members.length < 2)
           throw new RoomError("Wait for someone else to join.");
-        nextRound(row);
+        advance(row, 0);
         break;
       case "rotate":
         requireHost();
@@ -426,7 +420,7 @@ export function claim(): Room | null {
 export function finish(
   id: string,
   version: number,
-  verdict: Verdict | null,
+  verdict: (Verdict & { nextId: string }) | null,
 ): void {
   transaction("write", (db) => {
     const row = db
@@ -435,11 +429,19 @@ export function finish(
       )
       .get(id, version) as Row | undefined;
     if (!row) return;
-    if (verdict) {
+    const turn = participants(db, id).findIndex(
+      (m) => m.id === verdict?.nextId,
+    );
+    if (verdict && turn >= 0) {
       db.prepare(
         "INSERT INTO entries(roomId,round,at,verdict) VALUES(?,?,?,?)",
-      ).run(id, row.round, Date.now(), JSON.stringify(verdict));
-      nextRound(row);
+      ).run(
+        id,
+        row.round,
+        Date.now(),
+        JSON.stringify({ message: verdict.message }),
+      );
+      advance(row, turn);
     } else {
       row.state = "failed";
     }

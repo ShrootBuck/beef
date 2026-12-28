@@ -1,6 +1,6 @@
 # Beef
 
-Private, turn-based group chat with an opinionated AI moderator. Everyone gets one message or a skip in join order. Beef replies at the end of the round unless everyone passed. It can search the web and speaks in ordinary chat messages.
+Private, turn-based group chat with an opinionated AI moderator. The host opens. Beef replies after each message and chooses who speaks next, including the same speaker for clarification. Skipping passes directly to the next person in join order. In test rooms the owner automatically follows the current speaker while participant links stay fixed. It can search the web and speaks in ordinary chat messages.
 
 ## Hosting
 
@@ -22,7 +22,7 @@ cd /tmp
 HOME=/data/opencode /app/node_modules/.bin/opencode auth login --standalone openai
 ```
 
-Restart the application after login. The Next.js instrumentation hook starts the authenticated loopback server and queue worker. Check server logs for “OpenCode ready”. That verifies process startup only. Test a two-person round to verify inference. The worker leases a round for 150 seconds, and a failed generation can be retried in the room.
+Restart the application after login. The Next.js instrumentation hook starts the authenticated loopback server and queue worker. Check server logs for “OpenCode ready”. That verifies process startup only. Test a two-person conversation to verify inference. The worker leases a turn for 150 seconds, and a failed generation can be retried in the room.
 
 ## Local checks
 

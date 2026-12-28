@@ -42,7 +42,7 @@ async function send(page: Page, text: string) {
   await button(page, "Send").click();
 }
 
-test("a private invite connects two people through a mediated round and a skipped round", async ({
+test("a private invite connects two people with a reply per message and instant passes", async ({
   page: host,
   browser,
   baseURL,
@@ -111,6 +111,9 @@ test("a private invite connects two people through a mediated round and a skippe
       "Your room is twice the size of mine and has its own bathroom. Why should we pay the same?";
     await send(host, first);
     await expect(guest.getByText(first)).toBeVisible({ timeout: 15_000 });
+    await expect(
+      guest.getByText("Mia, how do the two rooms compare?"),
+    ).toBeVisible({ timeout: 15000 });
     await send(guest, second);
     const reply =
       "Mia’s got a point. Jay, would you take the smaller room at the same price?";
@@ -137,21 +140,22 @@ test("a private invite connects two people through a mediated round and a skippe
     await expect(result).toBeOK();
     const room: Room = await result.json();
     expect(room.state).toBe("active");
-    expect(room.round).toBe(3);
+    expect(room.round).toBe(5);
     expect(room.currentId).toBe(room.members[0].id);
     expect(room.history).toMatchObject([
       { kind: "turn", round: 1, text: first },
-      { kind: "turn", round: 1, text: second },
       { kind: "verdict", round: 1 },
-      { kind: "turn", round: 2, text: null },
-      { kind: "turn", round: 2, text: null },
+      { kind: "turn", round: 2, text: second },
+      { kind: "verdict", round: 2 },
+      { kind: "turn", round: 3, text: null },
+      { kind: "turn", round: 4, text: null },
     ]);
   } finally {
     await mobile.close();
   }
 });
 
-test("test rooms support switching and isolated participant links", async ({
+test("test owners follow the speaker automatically while participant links stay fixed", async ({
   page,
   browser,
   baseURL,
@@ -196,8 +200,16 @@ test("test rooms support switching and isolated participant links", async ({
       })
     ).status(),
   ).toBe(403);
+  const selected = select.locator("option:checked");
+  await send(page, "Rent is unfair.");
+  await expect(page.getByText("Jay, what split do you want?")).toBeVisible({
+    timeout: 15000,
+  });
+  await expect(selected).toHaveText("Jay");
   await send(page, "I have the bigger room but rent should be equal.");
-  await select.selectOption({ label: "Mia" });
+  await expect(selected).toHaveText("Mia", { timeout: 15000 });
+  await page.reload();
+  await expect(selected).toHaveText("Mia");
   await expect(composer(page)).toBeEditable();
   await button(page, "Copy link").click();
   await expect(button(page, "Copied")).toBeVisible();
@@ -209,8 +221,16 @@ test("test rooms support switching and isolated participant links", async ({
   await expect(page.getByText(/Mia’s got a point/)).toBeVisible({
     timeout: 15000,
   });
-  await select.selectOption({ label: "Jay" });
+  await expect(selected).toHaveText("Jay");
+  await expect(guest.getByText(/Mia’s got a point/)).toBeVisible({
+    timeout: 15000,
+  });
+  await expect(guest.getByText("Playing as Mia")).toBeVisible();
+  await expect(button(guest, "Skip turn")).toHaveCount(0);
   await expect(composer(page)).toBeEditable();
   await capture(page, "test-room");
+  await button(page, "Skip turn").click();
+  await expect(selected).toHaveText("Mia");
+  await expect(page.getByText("Replying as Mia")).toBeVisible();
   await guest.close();
 });

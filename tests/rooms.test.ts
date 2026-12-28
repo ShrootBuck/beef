@@ -28,7 +28,7 @@ after(() => rmSync(dir, { recursive: true, force: true }));
 const host = { id: "h", name: "Hector" };
 const guest = { id: "g", name: "Gita" };
 const third = { id: "t", name: "Tess" };
-const verdict = { message: "Go ahead." };
+const verdict = { message: "Go ahead.", nextId: host.id };
 
 function apply(room: Room, userId: string, action: Action): Room {
   const updated = act(userId, room.id, room.version, action);
@@ -44,11 +44,10 @@ function start() {
 }
 
 function pending() {
-  const first = apply(start(), host.id, { type: "send", text: "  Noon  " });
-  return apply(first, guest.id, { type: "skip" });
+  return apply(start(), host.id, { type: "send", text: "  Noon  " });
 }
 
-test("workers in separate Node processes cannot claim the same round", async () => {
+test("workers in separate Node processes cannot claim the same message", async () => {
   const room = pending();
   const run = () =>
     promisify(execFile)(process.execPath, [
@@ -116,7 +115,7 @@ test("room IDs cannot grant access and only the lobby host sees the invite", () 
   assert.throws(() => get(guest.id, id), { status: 404 });
 });
 
-test("only the current person can speak or skip, once per round in join order", () => {
+test("only the current person can skip and passes go in join order without mediation", () => {
   const { invite } = create(host, "Choose a day");
   assert(invite);
   join(guest, invite);
@@ -142,10 +141,59 @@ test("only the current person can speak or skip, once per round in join order", 
   const second = apply(first, guest.id, { type: "skip" });
   assert.equal(second.currentId, third.id);
   const end = apply(second, third.id, { type: "skip" });
-  assert.equal(end.round, 2);
+  assert.equal(end.round, 4);
   assert.equal(end.currentId, host.id);
   assert.equal(end.history.length, 3);
   assert.equal(claim(), null);
+});
+
+test("Beef can ask for clarification, then call on someone out of order", () => {
+  const { invite } = create(host, "Which day works?");
+  assert(invite);
+  join(guest, invite);
+  const active = apply(join(third, invite), host.id, { type: "start" });
+  const waiting = apply(active, host.id, {
+    type: "send",
+    text: "Maybe Friday.",
+  });
+  assert.equal(waiting.state, "pending");
+  assert.equal(waiting.currentId, null);
+  assert.throws(
+    () => apply(waiting, guest.id, { type: "send", text: "Okay" }),
+    /Wait for Beef/,
+  );
+  const first = claim();
+  assert(first);
+  finish(first.id, first.version, {
+    message: "Hector, what time?",
+    nextId: host.id,
+  });
+  const followUp = get(host.id, active.id);
+  assert.equal(followUp.currentId, host.id);
+  apply(followUp, host.id, { type: "send", text: "Four." });
+  const second = claim();
+  assert(second);
+  finish(second.id, second.version, {
+    message: "Tess, does that work?",
+    nextId: third.id,
+  });
+  const next = get(guest.id, active.id);
+  assert.equal(next.currentId, third.id);
+  assert.equal(next.history.length, 4);
+  assert.throws(
+    () => apply(next, guest.id, { type: "send", text: "Yes" }),
+    /turn/,
+  );
+});
+
+test("an invalid speaker fails without publishing a mismatched reply", () => {
+  const room = pending();
+  const job = claim();
+  assert(job);
+  finish(job.id, job.version, { message: "Tess?", nextId: third.id });
+  const failed = get(host.id, room.id);
+  assert.equal(failed.state, "failed");
+  assert.deepEqual(failed.history, room.history);
 });
 
 test("closed rooms resume at the same turn or in the original lobby", () => {
@@ -156,7 +204,7 @@ test("closed rooms resume at the same turn or in the original lobby", () => {
   const open = apply(closed, host.id, { type: "reopen" });
   assert(open.invite);
   const active = apply(join(guest, open.invite), host.id, { type: "start" });
-  const first = apply(active, host.id, { type: "send", text: "Hi" });
+  const first = apply(active, host.id, { type: "skip" });
   assert.throws(() => apply(first, guest.id, { type: "close" }), {
     status: 403,
   });
@@ -207,8 +255,7 @@ test("retry and lease recovery fence stale completions without losing a turn", (
     next.history.map(({ at, ...entry }) => entry),
     [
       { round: 1, kind: "turn", userId: host.id, text: "Noon" },
-      { round: 1, kind: "turn", userId: guest.id, text: null },
-      { round: 1, kind: "verdict", verdict },
+      { round: 1, kind: "verdict", verdict: { message: verdict.message } },
     ],
   );
   assert.equal(claim(), null);

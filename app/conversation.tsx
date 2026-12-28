@@ -38,15 +38,11 @@ function Members({
 }) {
   const lobby = room.state === "lobby";
   const host = !room.seat && room.members[0].id === user.id;
-  const turns = room.history.filter(
-    (e) => e.round === room.round && e.kind === "turn",
-  );
   return (
     <div className="members">
-      <h3>Speaking order</h3>
+      <h3>Participants</h3>
       {room.members.map((person, i) => {
         const current = person.id === room.currentId;
-        const entry = turns[i];
         return (
           <div className="member" key={person.id}>
             <Avatar name={person.name} position={i} />
@@ -56,15 +52,7 @@ function Members({
                 {!room.links && user.id === person.id && " (you)"}
               </b>
               <small className={current ? "active" : ""}>
-                {current
-                  ? "Speaking"
-                  : entry?.kind === "turn"
-                    ? entry.text
-                      ? "Spoke"
-                      : "Skipped"
-                    : i === 0
-                      ? "Host"
-                      : `Turn ${i + 1}`}
+                {current ? "Speaking" : i === 0 ? "Host" : "Participant"}
               </small>
             </div>
             {lobby && host && i > 0 && (
@@ -81,7 +69,7 @@ function Members({
                 <UserMinus />
               </button>
             )}
-            {current ? <span className="dot" /> : entry && <Check size={15} />}
+            {current && <span className="dot" />}
           </div>
         );
       })}
@@ -190,7 +178,7 @@ function Lobby({ room, act, busy }: { room: Room; act: Act; busy: boolean }) {
           <h2>You’re in</h2>
           <p>
             {room.members[0].name} will start the chat once everyone’s here.
-            You’ll speak in the order you joined.
+            Beef will pick who speaks next.
           </p>
         </>
       )}
@@ -267,8 +255,8 @@ function Timeline({ room }: { room: Room }) {
             <Mark size={40} />
             <h3>Let’s hear it.</h3>
             <p>
-              Everyone gets one turn. Beef weighs in after the last person
-              speaks or skips.
+              The host goes first. Beef replies to each message and decides who
+              speaks next.
             </p>
           </div>
         )}
@@ -312,6 +300,11 @@ export function Conversation({
   const update = useCallback((next: Room) => {
     if (next.version > version.current) {
       version.current = next.version;
+      if (next.links && next.currentId) {
+        setRole(next.currentId);
+        setDraft("");
+        setCopied("");
+      }
       setRoom(next);
       setError("");
     }
@@ -474,7 +467,11 @@ export function Conversation({
                   <>
                     <div className="turn-label">
                       <b className={mine ? "active" : ""}>
-                        {mine ? "Your turn" : `Waiting for ${speaker?.name}`}
+                        {mine
+                          ? room.links
+                            ? `Replying as ${speaker?.name}`
+                            : "Your turn"
+                          : `Waiting for ${speaker?.name}`}
                       </b>
                       {mine && (
                         <button

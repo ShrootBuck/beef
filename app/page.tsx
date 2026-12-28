@@ -81,12 +81,12 @@ function Info({ sheet }: { sheet: "guide" | "privacy" }) {
         [
           MessagesSquare,
           "Take turns",
-          "Go in the order you joined. Say your piece or skip. Everyone sees each turn as it happens.",
+          "The host goes first. When it’s your turn, send a message or skip to pass to the next person.",
         ],
         [
           Mark,
           "Hear from Beef",
-          "After everyone speaks or skips, your AI moderator weighs in. It can check the web, challenge a shaky argument, or suggest a way forward. Then you go again.",
+          "Beef responds to each message and picks who speaks next. It can check facts, challenge an argument or ask you to clarify.",
         ],
       ].map(([Icon, title, body]) => (
         <div key={String(title)} className="step">
@@ -266,8 +266,8 @@ function RoomForm({
                 )}
               </div>
               <p>
-                Starts immediately. Switch participants or copy a link for each
-                one. Anyone with a link can play that role.
+                Starts immediately. You automatically switch to the next
+                speaker. Anyone with a participant link can play that role.
               </p>
             </>
           )}

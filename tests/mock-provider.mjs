@@ -78,7 +78,22 @@ if (import.meta.main) {
       for await (const chunk of req) raw += chunk;
       const { messages } = JSON.parse(raw);
       const done = messages.some(({ role }) => role === "tool");
-      respond(res, done ? null : { message });
+      if (done) return respond(res, null);
+      const { transcript } = JSON.parse(
+        messages.find((m) => m.role === "user").content,
+      );
+      const latest = transcript.at(-1);
+      if (latest.message === "Rent is unfair.")
+        return respond(res, {
+          message: "Jay, what split do you want?",
+          nextSpeaker: "p1",
+        });
+      respond(
+        res,
+        latest.speaker === "p1"
+          ? { message: "Mia, how do the two rooms compare?", nextSpeaker: "p2" }
+          : { message, nextSpeaker: "p1" },
+      );
     } catch {
       res.writeHead(400).end();
     }
