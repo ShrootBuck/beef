@@ -244,26 +244,58 @@ export async function closeOpenCode() {
   if (instance) await (await instance).server.close();
 }
 
-function readResult(
-  { info, messages }: SessionTransferData,
-  structured: boolean,
-) {
-  if (info.outcome !== "succeeded")
-    throw new Error("OpenCode generation failed");
-  const replies = messages.filter((message) => message.type === "assistant");
-  if (structured) {
-    for (const reply of replies.reverse()) {
-      for (const part of reply.content) {
-        if (
-          part.type === "tool" &&
-          part.name === "beef_submit" &&
-          part.state.status === "completed"
-        )
-          return { text: JSON.stringify(part.state.input) };
-      }
+function submitted({ messages }: SessionTransferData) {
+  for (const reply of messages) {
+    if (reply.type !== "assistant") continue;
+    for (const part of reply.content) {
+      if (
+        part.type === "tool" &&
+        part.name === "beef_submit" &&
+        part.state.status === "completed"
+      )
+        return { text: JSON.stringify(part.state.input) };
     }
-    return null;
   }
+  return null;
+}
+
+// Don't pay for a second answer after the validated tool has already
+// delivered one. If the stream disconnects, session.wait + export still work.
+async function stopAfterSubmission(
+  client: OpenCodeClient,
+  sessionID: string,
+  signal: AbortSignal,
+) {
+  for await (const event of client.event.subscribe({
+    signal,
+    types: ["session.tool.success"],
+  })) {
+    if (
+      event.type !== "session.tool.success" ||
+      event.data.sessionID !== sessionID
+    )
+      continue;
+    const snapshot = await client.experimental.session.export(
+      { sessionID },
+      { signal },
+    );
+    if (!submitted(snapshot)) continue;
+    await client.session.interrupt({ sessionID }, { signal });
+    return;
+  }
+}
+
+function readResult(snapshot: SessionTransferData, structured: boolean) {
+  if (structured) {
+    const result = submitted(snapshot);
+    if (result) return result;
+  }
+  if (snapshot.info.outcome !== "succeeded")
+    throw new Error("OpenCode generation failed");
+  if (structured) return null;
+  const replies = snapshot.messages.filter(
+    (message) => message.type === "assistant",
+  );
   const final = replies.at(-1);
   const text = final?.content
     .filter((part) => part.type === "text")
@@ -287,6 +319,7 @@ export async function generateOpenCode(input: Generation) {
   const directory = await mkdtemp(join(home, "room-"));
   const location = { directory };
   let sessionID: string | undefined;
+  const events = new AbortController();
   try {
     await writeFile(join(directory, "opencode.json"), JSON.stringify(config));
     await waitForPlugins(
@@ -306,6 +339,13 @@ export async function generateOpenCode(input: Generation) {
       { signal },
     );
     sessionID = session.id;
+    if (input.schema) {
+      void stopAfterSubmission(
+        client,
+        sessionID,
+        AbortSignal.any([events.signal, signal]),
+      ).catch(() => {});
+    }
     for (const text of [
       input.prompt,
       "No valid result received. Submit your complete response using beef_submit now.",
@@ -332,6 +372,7 @@ export async function generateOpenCode(input: Generation) {
       "OpenCode generation failed. Check the model and provider login.",
     );
   } finally {
+    events.abort();
     if (sessionID) {
       await client.session
         .remove({ sessionID }, { signal: AbortSignal.timeout(3000) })

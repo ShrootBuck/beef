@@ -34,6 +34,9 @@ test("the real CLI isolates rooms and only sees permitted tools", async () => {
     const previous = request.messages.filter(
       ({ role }) => role === "tool",
     ).length;
+    // The model never ends the turn on its own after successful submission.
+    // The adapter must stop this generation and still return the valid reply.
+    if (previous >= 2) return;
     const submit =
       prompt === "second" &&
       previous < 2 &&
@@ -56,6 +59,7 @@ test("the real CLI isolates rooms and only sees permitted tools", async () => {
       generateOpenCode({ system: "Room A", prompt: "first" }),
       generateOpenCode({
         system: "Room B",
+        signal: AbortSignal.timeout(8000),
         prompt: "second",
         webSearch: true,
         schema: z.toJSONSchema(z.object({ message: z.string() })),
@@ -63,7 +67,7 @@ test("the real CLI isolates rooms and only sees permitted tools", async () => {
     ]);
     assert.equal(first.text, "first result");
     assert.deepEqual(JSON.parse(second.text), { message: "second result" });
-    assert.equal(requests.length, 5);
+    assert(requests.length === 4 || requests.length === 5);
     for (const { messages, tools } of requests) {
       const roomA = messages.some((message) => message.content === "first");
       assert(JSON.stringify(messages).includes(roomA ? "Room A" : "Room B"));
@@ -77,6 +81,7 @@ test("the real CLI isolates rooms and only sees permitted tools", async () => {
   } finally {
     await closeOpenCode();
     api.close();
+    api.closeAllConnections();
     if (OPENCODE_HOME) process.env.OPENCODE_HOME = OPENCODE_HOME;
     else delete process.env.OPENCODE_HOME;
     if (OPENCODE_MODEL) process.env.OPENCODE_MODEL = OPENCODE_MODEL;
