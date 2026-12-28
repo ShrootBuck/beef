@@ -37,7 +37,7 @@ function Modal({
     ref.current?.showModal();
   }, []);
   return (
-    <dialog ref={ref} onCancel={close}>
+    <dialog ref={ref} closedby="any" onClose={close}>
       <button
         type="button"
         aria-label="Close"
