@@ -1,36 +1,45 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Beef
 
-## Getting Started
+Private, turn-based group chat with an opinionated AI moderator. Everyone gets one message or a skip in join order. Beef replies at the end of the round unless everyone passed. It can search the web and speaks in ordinary chat messages.
 
-First, run the development server:
+## Hosting
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+Run the Dockerfile as a single Next.js application on port 3000 behind HTTPS. Mount a persistent volume on `/data`, writable by the Node user (UID 1000). It holds the rooms and Better Auth SQLite databases, generated authentication secret, and a dedicated OpenCode profile. Treat the volume and backups as sensitive. Don't share it with other apps.
+
+Set the following as **runtime only** variables:
+
+- `BETTER_AUTH_URL` — public HTTPS origin, without a trailing slash.
+- `BEEF_OWNER_EMAIL` — verified Apple email allowed to host. Select Share My Email when signing in. To allow all signed-in users to host, change `OWNER_ONLY` in [lib/access.ts](lib/access.ts).
+- `APPLE_TEAM_ID`, `APPLE_CLIENT_ID` (web Services ID), `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY` (PKCS#8 PEM, literal or escaped newlines). Register `/api/auth/callback/apple` on the public origin as the return URL. Beef refreshes the signed client secret automatically.
+- Optional `BETTER_AUTH_SECRET` — by default generated once on disk. Changing it invalidates sessions.
+- Optional `OPENCODE_MODEL` — defaults to `openai/gpt-6.3-astra#high`. Use a model that supports tools.
+
+After deploying, open a terminal inside the container as the Node user and connect the provider. Choose ChatGPT headless for a remote host.
+
+```sh
+cd /tmp
+HOME=/data/opencode /app/node_modules/.bin/opencode auth login --standalone openai
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Restart the application after login. The Next.js instrumentation hook starts the authenticated loopback server and queue worker. Check server logs for “OpenCode ready”. That verifies process startup only. Test a two-person round to verify inference. The worker leases a round for 150 seconds, and a failed generation can be retried in the room.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Local checks
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Use Node 22.22+ or 24 and Bun 1.5. Run `bun install --frozen-lockfile` and `bun run check` for lint, type checking, and tests. Run `bun run build` for a production build.
 
-## Learn More
+For a two-browser test with a fake model, run these in three separate terminals on macOS. Use a scratch database directory.
 
-To learn more about Next.js, take a look at the following resources:
+```sh
+node tests/mock-provider.mjs
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+BEEF_DEV_AUTH=1 BEEF_OWNER_EMAIL=jay@example.com BEEF_DATA_DIR=/private/tmp/beef-test-data BETTER_AUTH_URL=http://localhost:3271 OPENCODE_HOME=/private/tmp/beef-e2e-home OPENCODE_MODEL=localtest/mock bun run dev --hostname 127.0.0.1 --port 3271
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+bunx playwright install chromium
+BEEF_OWNER_EMAIL=jay@example.com bunx playwright test
+```
 
-## Deploy on Vercel
+Development email login is only available with explicit opt-in on loopback in nonproduction. Production uses Apple only. Invite tokens are carried in URL fragments, exchanged in authenticated POST requests, and never included in third-party referrers. Rooms stop accepting new participants when the host starts. Closing a room retains history.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Mediation
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+[lib/mediator.ts](lib/mediator.ts) defines the voice, builds recent context and validates a single message. Each generation uses a fresh OpenCode session. Only web search and the structured response tool are allowed. The server sends the transcript to the configured model provider. Search queries can reach external providers. This is not end-to-end encrypted.

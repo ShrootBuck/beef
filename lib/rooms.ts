@@ -1,0 +1,403 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { join as joinPath } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type {
+  Action,
+  Entry,
+  Person,
+  Preview,
+  Room,
+  RoomSummary,
+  Verdict,
+} from "./types";
+
+export class RoomError extends Error {
+  status: number;
+  constructor(message: string, status = 409) {
+    super(message);
+    this.status = status;
+  }
+}
+
+type Row = {
+  id: string;
+  title: string;
+  invite: string;
+  round: number;
+  turn: number;
+  state: Exclude<Room["state"], "closed">;
+  closed: number;
+  version: number;
+  updated: number;
+};
+
+let connection: DatabaseSync | undefined;
+function database() {
+  if (connection) return connection;
+  const dir = process.env.BEEF_DATA_DIR || "./data";
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const db = new DatabaseSync(joinPath(dir, "rooms.sqlite"));
+  db.exec(`
+    PRAGMA busy_timeout = 5000;
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE IF NOT EXISTS rooms (
+      id TEXT PRIMARY KEY, title TEXT NOT NULL, invite TEXT UNIQUE NOT NULL,
+      round INTEGER NOT NULL DEFAULT 0, turn INTEGER NOT NULL DEFAULT 0,
+      state TEXT NOT NULL DEFAULT 'lobby', closed INTEGER NOT NULL DEFAULT 0,
+      version INTEGER NOT NULL DEFAULT 1, updated INTEGER NOT NULL,
+      leasedUntil INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS pending ON rooms(leasedUntil, updated) WHERE state='pending';
+    CREATE TABLE IF NOT EXISTS members (
+      position INTEGER PRIMARY KEY,
+      roomId TEXT NOT NULL REFERENCES rooms(id),
+      id TEXT NOT NULL, name TEXT NOT NULL,
+      UNIQUE(id, roomId)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS joinOrder ON members(roomId, position);
+    CREATE TABLE IF NOT EXISTS entries (
+      position INTEGER PRIMARY KEY,
+      roomId TEXT NOT NULL REFERENCES rooms(id),
+      round INTEGER NOT NULL, at INTEGER NOT NULL,
+      userId TEXT, message TEXT, verdict TEXT,
+      CHECK ((userId IS NULL) = (verdict IS NOT NULL)),
+      UNIQUE(roomId, round, userId)
+    ) STRICT;
+    CREATE UNIQUE INDEX IF NOT EXISTS oneVerdict ON entries(roomId, round) WHERE userId IS NULL;
+    CREATE INDEX IF NOT EXISTS timeline ON entries(roomId, position);
+  `);
+  connection = db;
+  return db;
+}
+
+// Acquire the write lock before checking membership, room version or turn.
+// Readers use one consistent snapshot, including during rolling deploys.
+function transaction<T>(
+  mode: "read" | "write",
+  fn: (db: DatabaseSync) => T,
+): T {
+  const db = database();
+  db.exec(mode === "write" ? "BEGIN IMMEDIATE" : "BEGIN");
+  try {
+    const result = fn(db);
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+function token() {
+  return randomBytes(24).toString("base64url");
+}
+
+function field(value: string, label: string, max: number) {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (!text || text.length > max || text.includes("\0")) {
+    throw new RoomError(`${label} must be 1–${max} characters.`, 400);
+  }
+  return text;
+}
+
+function addMember(db: DatabaseSync, id: string, user: Person) {
+  db.prepare("INSERT INTO members(roomId,id,name) VALUES(?,?,?)").run(
+    id,
+    user.id,
+    field(user.name, "Name", 32),
+  );
+}
+
+function participants(db: DatabaseSync, id: string): Person[] {
+  return db
+    .prepare("SELECT id, name FROM members WHERE roomId=? ORDER BY position")
+    .all(id)
+    .map((m) => ({ id: String(m.id), name: String(m.name) }));
+}
+
+function forMember(db: DatabaseSync, userId: string, id: string) {
+  const row = db
+    .prepare(`
+    SELECT r.* FROM rooms r JOIN members m ON r.id=m.roomId
+    WHERE r.id=? AND m.id=?
+  `)
+    .get(id, userId) as Row | undefined;
+  if (!row) throw new RoomError("Room not found.", 404);
+  return row;
+}
+
+function byInvite(db: DatabaseSync, userId: string, invite: string) {
+  const row = db.prepare("SELECT * FROM rooms WHERE invite=?").get(invite) as
+    | Row
+    | undefined;
+  if (!row) throw new RoomError("This invite is no longer valid.", 404);
+  const members = participants(db, row.id);
+  const joined = members.some((m) => m.id === userId);
+  if (!joined && (row.closed || row.state !== "lobby")) {
+    throw new RoomError("This room is no longer accepting people.");
+  }
+  return { row, members, joined };
+}
+
+function summary(row: Row, members: Person[]): RoomSummary {
+  const state = row.closed ? "closed" : row.state;
+  return {
+    id: row.id,
+    title: row.title,
+    members,
+    state,
+    round: row.round,
+    currentId: state === "active" ? members[row.turn].id : null,
+    updated: row.updated,
+  };
+}
+
+function room(db: DatabaseSync, row: Row, viewer: string | null): Room {
+  const members = participants(db, row.id);
+  const info = summary(row, members);
+  const history = db
+    .prepare(`
+    SELECT round, at, userId, message, verdict FROM entries WHERE roomId=? ORDER BY position
+  `)
+    .all(row.id)
+    .map(({ round, at, userId, message, verdict }): Entry => {
+      const stamp = { round: Number(round), at: Number(at) };
+      return userId === null
+        ? { ...stamp, kind: "verdict", verdict: JSON.parse(String(verdict)) }
+        : {
+            ...stamp,
+            kind: "turn",
+            userId: String(userId),
+            text: message as string | null,
+          };
+    });
+  return {
+    ...info,
+    version: row.version,
+    history,
+    ...(info.state === "lobby" && members[0].id === viewer
+      ? { invite: row.invite }
+      : {}),
+  };
+}
+
+export function list(userId: string): RoomSummary[] {
+  return transaction("read", (db) => {
+    const rows = db
+      .prepare(`
+      SELECT r.* FROM rooms r JOIN members m ON r.id=m.roomId
+      WHERE m.id=? ORDER BY r.updated DESC, r.rowid DESC
+    `)
+      .all(userId) as Row[];
+    return rows.map((row) => summary(row, participants(db, row.id)));
+  });
+}
+
+export function get(userId: string, id: string): Room {
+  return transaction("read", (db) =>
+    room(db, forMember(db, userId, id), userId),
+  );
+}
+
+export function create(user: Person, title: string): Room {
+  return transaction("write", (db) => {
+    const id = randomUUID();
+    db.prepare(
+      "INSERT INTO rooms(id,title,invite,updated) VALUES(?,?,?,?)",
+    ).run(id, field(title, "Title", 120), token(), Date.now());
+    addMember(db, id, user);
+    return room(db, forMember(db, user.id, id), user.id);
+  });
+}
+
+export function preview(userId: string, invite: string): Preview {
+  return transaction("read", (db) => {
+    const { row, members, joined } = byInvite(db, userId, invite);
+    return { id: row.id, title: row.title, host: members[0].name, joined };
+  });
+}
+
+function save(db: DatabaseSync, row: Row) {
+  row.updated = Date.now();
+  row.version++;
+  db.prepare(`
+    UPDATE rooms SET round=?, turn=?, state=?, closed=?, invite=?, updated=?, version=?, leasedUntil=0
+    WHERE id=?
+  `).run(
+    row.round,
+    row.turn,
+    row.state,
+    row.closed,
+    row.invite,
+    row.updated,
+    row.version,
+    row.id,
+  );
+}
+
+export function join(user: Person, invite: string): Room {
+  return transaction("write", (db) => {
+    const { row, joined } = byInvite(db, user.id, invite);
+    if (!joined) {
+      addMember(db, row.id, user);
+      save(db, row);
+    }
+    return room(db, row, user.id);
+  });
+}
+
+function nextRound(row: Row) {
+  row.round++;
+  row.turn = 0;
+  row.state = "active";
+}
+
+function takeTurn(
+  db: DatabaseSync,
+  row: Row,
+  members: Person[],
+  userId: string,
+  text: string | null,
+) {
+  if (row.state !== "active" || userId !== members[row.turn].id) {
+    throw new RoomError("It's not your turn.");
+  }
+  db.prepare(
+    "INSERT INTO entries(roomId,round,at,userId,message) VALUES(?,?,?,?,?)",
+  ).run(row.id, row.round, Date.now(), userId, text);
+  row.turn++;
+  if (row.turn < members.length) return;
+  const spoke = db
+    .prepare(
+      "SELECT 1 FROM entries WHERE roomId=? AND round=? AND message IS NOT NULL LIMIT 1",
+    )
+    .get(row.id, row.round);
+  if (spoke) row.state = "pending";
+  else nextRound(row);
+}
+
+export function act(
+  userId: string,
+  id: string,
+  version: number,
+  action: Action,
+): Room | null {
+  return transaction("write", (db) => {
+    const row = forMember(db, userId, id);
+    if (version !== row.version)
+      throw new RoomError("The room changed. Try again.");
+    if (row.state === "pending")
+      throw new RoomError("Wait for Beef to finish.");
+    if (row.closed && action.type !== "reopen")
+      throw new RoomError("This room is closed.");
+    const members = participants(db, id);
+    const host = members[0].id === userId;
+    function requireHost() {
+      if (!host) throw new RoomError("Only the host can do that.", 403);
+    }
+    function requireLobby() {
+      if (row.state !== "lobby")
+        throw new RoomError("This room has already started.");
+    }
+    switch (action.type) {
+      case "start":
+        requireHost();
+        requireLobby();
+        if (members.length < 2)
+          throw new RoomError("Wait for someone else to join.");
+        nextRound(row);
+        break;
+      case "rotate":
+        requireHost();
+        requireLobby();
+        row.invite = token();
+        break;
+      case "kick":
+      case "leave": {
+        requireLobby();
+        if (action.type === "kick") requireHost();
+        const target = action.type === "kick" ? action.userId : userId;
+        if (target === members[0].id)
+          throw new RoomError("The host must stay in the room.");
+        const result = db
+          .prepare("DELETE FROM members WHERE roomId=? AND id=?")
+          .run(id, target);
+        if (!result.changes)
+          throw new RoomError("That person isn't in this room.", 404);
+        if (action.type === "kick") row.invite = token();
+        break;
+      }
+      case "send":
+      case "skip":
+        takeTurn(
+          db,
+          row,
+          members,
+          userId,
+          action.type === "send" ? field(action.text, "Message", 5000) : null,
+        );
+        break;
+      case "close":
+        requireHost();
+        row.closed = 1;
+        break;
+      case "reopen":
+        requireHost();
+        if (!row.closed) throw new RoomError("This room is already open.");
+        row.closed = 0;
+        break;
+      case "retry":
+        if (row.state !== "failed")
+          throw new RoomError("There is nothing to retry.");
+        row.state = "pending";
+        break;
+      default:
+        throw new RoomError("Unknown action.", 400);
+    }
+    save(db, row);
+    return action.type === "leave" ? null : room(db, row, userId);
+  });
+}
+
+// Each claim changes the version. A late reply from an expired worker cannot
+// overwrite its successor's result, even if both workers are still running.
+export function claim(): Room | null {
+  return transaction("write", (db) => {
+    const now = Date.now();
+    const row = db
+      .prepare(`
+      UPDATE rooms SET version=version+1, leasedUntil=?
+      WHERE id=(
+        SELECT id FROM rooms WHERE state='pending' AND leasedUntil<=?
+        ORDER BY updated, rowid LIMIT 1
+      ) RETURNING *
+    `)
+      .get(now + 150_000, now) as Row | undefined;
+    return row ? room(db, row, null) : null;
+  });
+}
+
+export function finish(
+  id: string,
+  version: number,
+  verdict: Verdict | null,
+): void {
+  transaction("write", (db) => {
+    const row = db
+      .prepare(
+        "SELECT * FROM rooms WHERE id=? AND version=? AND state='pending' AND leasedUntil>0",
+      )
+      .get(id, version) as Row | undefined;
+    if (!row) return;
+    if (verdict) {
+      db.prepare(
+        "INSERT INTO entries(roomId,round,at,verdict) VALUES(?,?,?,?)",
+      ).run(id, row.round, Date.now(), JSON.stringify(verdict));
+      nextRound(row);
+    } else {
+      row.state = "failed";
+    }
+    save(db, row);
+  });
+}

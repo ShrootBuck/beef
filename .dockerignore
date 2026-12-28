@@ -1,0 +1,11 @@
+.git
+.next
+node_modules
+.env*
+*.tsbuildinfo
+.agents
+.codex
+data
+test-results
+playwright-report
+*.p8

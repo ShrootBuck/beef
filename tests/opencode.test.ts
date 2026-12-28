@@ -1,0 +1,85 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { z } from "zod";
+import {
+  closeOpenCode,
+  generateOpenCode,
+  warmOpenCode,
+} from "../lib/opencode.ts";
+import { configureProvider, respond } from "./mock-provider.mjs";
+
+type RequestData = {
+  messages: { role: string; content: string }[];
+  tools?: { function: { name: string } }[];
+};
+
+test("the real CLI isolates rooms and only sees permitted tools", async () => {
+  const home = await mkdtemp(join(tmpdir(), "beef-test-"));
+  const requests: RequestData[] = [];
+  const api = createServer(async (req, res) => {
+    let raw = "";
+    for await (const data of req) raw += data;
+    const request = JSON.parse(raw) as RequestData;
+    requests.push(request);
+    const prompt = request.messages.find(
+      (message) => message.role === "user",
+    )?.content;
+    // Ignore the first structured request, then send an invalid payload and
+    // check that OpenCode gives the model a chance to fix both mistakes.
+    const previous = request.messages.filter(
+      ({ role }) => role === "tool",
+    ).length;
+    const submit =
+      prompt === "second" &&
+      previous < 2 &&
+      request.messages.filter(({ role }) => role === "user").length > 1;
+    respond(
+      res,
+      submit ? { message: previous === 0 ? 123 : "second result" } : null,
+      "first result",
+    );
+  });
+  const { OPENCODE_HOME, OPENCODE_MODEL } = process.env;
+  try {
+    await new Promise<void>((resolve) => api.listen(0, "127.0.0.1", resolve));
+    const address = api.address();
+    assert(address && typeof address === "object");
+    process.env.OPENCODE_MODEL = await configureProvider(home, address.port);
+    process.env.OPENCODE_HOME = home;
+    await warmOpenCode();
+    const [first, second] = await Promise.all([
+      generateOpenCode({ system: "Room A", prompt: "first" }),
+      generateOpenCode({
+        system: "Room B",
+        prompt: "second",
+        webSearch: true,
+        schema: z.toJSONSchema(z.object({ message: z.string() })),
+      }),
+    ]);
+    assert.equal(first.text, "first result");
+    assert.deepEqual(JSON.parse(second.text), { message: "second result" });
+    assert.equal(requests.length, 5);
+    for (const { messages, tools } of requests) {
+      const roomA = messages.some((message) => message.content === "first");
+      assert(JSON.stringify(messages).includes(roomA ? "Room A" : "Room B"));
+      assert(!JSON.stringify(messages).includes(roomA ? "Room B" : "Room A"));
+      assert.deepEqual(
+        (tools ?? []).map((tool) => tool.function.name).sort(),
+        roomA ? [] : ["beef_submit", "websearch"],
+      );
+    }
+    assert(!(await readdir(home)).some((path) => path.startsWith("room-")));
+  } finally {
+    await closeOpenCode();
+    api.close();
+    if (OPENCODE_HOME) process.env.OPENCODE_HOME = OPENCODE_HOME;
+    else delete process.env.OPENCODE_HOME;
+    if (OPENCODE_MODEL) process.env.OPENCODE_MODEL = OPENCODE_MODEL;
+    else delete process.env.OPENCODE_MODEL;
+    await rm(home, { recursive: true, force: true });
+  }
+});

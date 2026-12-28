@@ -1,69 +1,464 @@
-import Image from "next/image";
+"use client";
+import { createAuthClient } from "better-auth/react";
+import {
+  ArrowRight,
+  ChevronRight,
+  CircleHelp,
+  Link2,
+  LockKeyhole,
+  LogOut,
+  MessagesSquare,
+  Plus,
+  X,
+} from "lucide-react";
+import {
+  type FormEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import type { Person, Preview, Profile, Room, RoomSummary } from "@/lib/types";
+import { api, feedback } from "./api";
+import { Conversation } from "./conversation";
+import { Apple, Mark, Waves } from "./graphics";
 
-export default function Home() {
+const auth = createAuthClient();
+type Sheet = "guide" | "privacy" | "new" | "account" | null;
+function Modal({
+  children,
+  close,
+}: {
+  children: ReactNode;
+  close: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    ref.current?.showModal();
+  }, []);
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
+    <dialog ref={ref} onCancel={close}>
+      <button
+        type="button"
+        aria-label="Close"
+        className="icon dismiss"
+        onClick={close}
+      >
+        <X />
+      </button>
+      {children}
+    </dialog>
+  );
+}
+
+function Info({ sheet }: { sheet: "guide" | "privacy" }) {
+  if (sheet === "privacy")
+    return (
+      <>
+        <h2>Room privacy</h2>
+        <p>
+          Only people signed in with an invite can join before the host starts.
+          People with the link can see the topic and host name after signing in.
+          Once the first round starts, the room locks.
+        </p>
+        <p>
+          Beef stores messages on its server. It sends the conversation to
+          OpenAI through OpenCode to moderate each round. Web searches may send
+          queries to search providers. Avoid sharing sensitive details.
+        </p>
+        <p>Closing a room pauses it and keeps its history for members.</p>
+      </>
+    );
+  return (
+    <>
+      <h2>How Beef works</h2>
+      {[
+        [
+          Link2,
+          "Join a private room",
+          "The host picks a topic and shares a link. Sign in with Apple and choose your name.",
+        ],
+        [
+          MessagesSquare,
+          "Take turns",
+          "Go in the order you joined. Say your piece or skip. Everyone sees each turn as it happens.",
+        ],
+        [
+          Mark,
+          "Hear from Beef",
+          "After the round, your AI moderator weighs in. It can check the web, challenge a shaky argument, or suggest a way forward. Then you go again.",
+        ],
+      ].map(([Icon, title, body]) => (
+        <div key={String(title)} className="step">
+          <span>{typeof Icon !== "string" && <Icon size={22} />}</span>
+          <div>
+            <b>{String(title)}</b>
+            <p>{String(body)}</p>
+          </div>
+        </div>
+      ))}
+    </>
+  );
+}
+
+function Landing({
+  profile,
+  invite,
+  error,
+}: {
+  profile?: Profile;
+  invite: boolean;
+  error: string;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [issue, setIssue] = useState("");
+  async function login() {
+    setBusy(true);
+    try {
+      if (!profile?.configured) throw new Error();
+      if (invite) sessionStorage.setItem("beef-invite", location.hash);
+      const res = await auth.signIn.social({
+        provider: "apple",
+        callbackURL: `${location.origin}/`,
+        errorCallbackURL: `${location.origin}/?error=apple`,
+      });
+      if (res.error) throw res.error;
+    } catch {
+      setIssue("Apple sign-in is unavailable right now. Try again soon.");
+      setBusy(false);
+    }
+  }
+  return (
+    <main className="landing">
+      <Waves />
+      <div className="intro">
+        <h1>{invite ? "You’re invited." : "Settle the beef."}</h1>
+        <p>
+          {invite
+            ? "Sign in to see who invited you and what’s up for discussion."
+            : "A private chat with an AI moderator that checks facts, calls out bad arguments, and helps you talk it out."}
+        </p>
+        <button
+          className="apple"
+          type="button"
+          onClick={login}
+          disabled={!profile || busy}
+        >
+          <Apple />
+          {busy ? "Connecting…" : "Sign in with Apple"}
+        </button>
+        {(issue || error) && (
+          <p className="error" role="alert">
+            {issue || error}
+          </p>
+        )}
+      </div>
+    </main>
+  );
+}
+
+function RoomForm({
+  user,
+  preview,
+  token,
+  open,
+}: {
+  user: Person;
+  preview?: Preview;
+  token?: string;
+  open: (r: Room) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setBusy(true);
+    const data = Object.fromEntries(new FormData(e.currentTarget));
+    try {
+      open(
+        await api<Room>({
+          ...data,
+          op: preview ? "join" : "create",
+          invite: token,
+        }),
+      );
+    } catch (e) {
+      setError(feedback(e));
+      setBusy(false);
+    }
+  }
+  return (
+    <form className="room-form" onSubmit={submit}>
+      {preview ? (
+        <>
+          <small>{preview.host} invited you to</small>
+          <h2>{preview.title}</h2>
+        </>
+      ) : (
+        <>
+          <h2>New room</h2>
+          <label>
+            Topic
+            <input
+              name="title"
+              placeholder="What’s the disagreement?"
+              required
+              maxLength={120}
+              pattern=".*\S.*"
+            />
+          </label>
+        </>
+      )}
+      <label>
+        Your name
+        <input
+          name="name"
+          required
+          defaultValue={user.name}
+          maxLength={32}
+          pattern=".*\S.*"
         />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
+      </label>
+      <p className="hint">
+        Everyone in this room can see your name and messages. Beef uses AI and
+        can search the web.
+      </p>
+      {error && (
+        <p role="alert" className="error">
+          {error}
+        </p>
+      )}
+      <button className="primary wide" disabled={busy} type="submit">
+        {preview ? "Join room" : "Create room"}
+        <ArrowRight />
+      </button>
+    </form>
+  );
+}
+
+function status(room: RoomSummary, user: Person) {
+  if (room.state === "active")
+    return room.currentId === user.id
+      ? "Your turn"
+      : `${room.members.find((m) => m.id === room.currentId)?.name}’s turn`;
+  return {
+    pending: "Beef is thinking",
+    lobby: "Waiting to start",
+    closed: "Closed",
+    failed: "Needs retry",
+  }[room.state];
+}
+function Dashboard({
+  profile,
+  user,
+  create,
+}: {
+  profile: Profile;
+  user: Person;
+  create: () => void;
+}) {
+  return (
+    <main className="dashboard">
+      <div className="section-heading">
+        <h1>Your rooms</h1>
+        {profile.canCreate && (
+          <button type="button" className="primary" onClick={create}>
+            <Plus />
+            New room
+          </button>
+        )}
+      </div>
+      {profile.rooms.length === 0 ? (
+        <div className="empty">
+          <div className="mini-art">
+            <Waves />
+            <Mark size={56} />
+          </div>
+          <h2>
+            {profile.canCreate ? "What’s the beef?" : "Waiting for an invite?"}
+          </h2>
+          <p>
+            {profile.canCreate
+              ? "Start a room, then share a private link with the people you want to talk to."
+              : "Open a room link from your host to join. Only the site owner can create new rooms right now."}
           </p>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+      ) : (
+        <div className="room-list">
+          {profile.rooms.map((room) => (
+            <a key={room.id} href={`#room/${room.id}`}>
+              <div>
+                <h3>{room.title}</h3>
+                <small>
+                  {room.members.length}{" "}
+                  {room.members.length === 1 ? "person" : "people"} ·{" "}
+                  {room.round ? `Round ${room.round}` : "Lobby"}
+                </small>
+              </div>
+              <span className={room.currentId === user.id ? "active" : ""}>
+                {status(room, user)}
+              </span>
+              <ChevronRight />
+            </a>
+          ))}
         </div>
-      </main>
+      )}
+    </main>
+  );
+}
+
+export default function Home() {
+  const [sheet, setSheet] = useState<Sheet>(null);
+  const [profile, setProfile] = useState<Profile>();
+  const [route, setRoute] = useState("");
+  const [error, setError] = useState("");
+  const [preview, setPreview] = useState<Preview>();
+  const [kind, key] = route.slice(1).split("/");
+  const user = profile?.user;
+  const loggedIn = !!user;
+  const inRoom = user && kind === "room" && key;
+  useEffect(() => {
+    const saved = sessionStorage.getItem("beef-invite");
+    if (!location.hash && saved?.startsWith("#join/"))
+      history.replaceState(null, "", saved);
+    sessionStorage.removeItem("beef-invite");
+    function update() {
+      setSheet(null);
+      setPreview(undefined);
+      setRoute(location.hash);
+      setError(
+        location.search.includes("error=")
+          ? "Sign-in didn’t finish. Please try again."
+          : "",
+      );
+      if (location.search)
+        history.replaceState(null, "", location.pathname + location.hash);
+    }
+    update();
+    window.addEventListener("hashchange", update);
+    return () => window.removeEventListener("hashchange", update);
+  }, []);
+  useEffect(() => {
+    let stopped = false;
+    async function refresh() {
+      try {
+        const next = await api<Profile>({ op: "profile" });
+        if (stopped) return;
+        setProfile(next);
+        if (next.user && kind === "join" && key) {
+          const info = await api<Preview>({ op: "preview", invite: key });
+          if (stopped) return;
+          if (info.joined) location.replace(`#room/${info.id}`);
+          else setPreview(info);
+        }
+      } catch (e) {
+        if (!stopped) setError(feedback(e));
+      }
+    }
+    void refresh();
+    const interval = setInterval(() => {
+      if (
+        !document.hidden &&
+        (!location.hash || location.hash === "#rooms") &&
+        loggedIn
+      )
+        void refresh();
+    }, 5500);
+    return () => {
+      stopped = true;
+      clearInterval(interval);
+    };
+  }, [kind, key, loggedIn]);
+  function open(room: Room) {
+    setSheet(null);
+    location.replace(`#room/${room.id}`);
+  }
+  const home = () => {
+    location.hash = "";
+  };
+  return (
+    <div className={inRoom ? "shell chat-shell" : "shell"}>
+      <header className="top">
+        <a href="#rooms" className="brand" aria-label="Beef home">
+          <Mark />
+          beef
+        </a>
+        <nav>
+          <button
+            className="help"
+            type="button"
+            onClick={() => setSheet("guide")}
+          >
+            <CircleHelp />
+            How it works
+          </button>
+          {user && (
+            <button
+              type="button"
+              className="avatar"
+              aria-label="Account"
+              onClick={() => setSheet("account")}
+            >
+              {user.name.slice(0, 1)}
+            </button>
+          )}
+        </nav>
+      </header>
+      {!user ? (
+        <Landing profile={profile} invite={kind === "join"} error={error} />
+      ) : inRoom ? (
+        <Conversation key={key} id={key} user={user} home={home} />
+      ) : kind === "join" ? (
+        <main className="join">
+          {preview ? (
+            <RoomForm user={user} preview={preview} token={key} open={open} />
+          ) : (
+            <p>{error || "Checking invite…"}</p>
+          )}
+          <a href="#rooms">Back to rooms</a>
+        </main>
+      ) : (
+        <Dashboard
+          profile={profile}
+          user={user}
+          create={() => setSheet("new")}
+        />
+      )}
+      {!inRoom && (
+        <footer>
+          <span>
+            <LockKeyhole />
+            Invite-only rooms
+          </span>
+          <button type="button" onClick={() => setSheet("privacy")}>
+            Privacy
+          </button>
+        </footer>
+      )}
+      {sheet && (
+        <Modal close={() => setSheet(null)}>
+          {sheet === "new" && user ? (
+            <RoomForm user={user} open={open} />
+          ) : sheet === "account" && user ? (
+            <>
+              <h2>{user.name}</h2>
+              <button
+                type="button"
+                className="secondary wide"
+                onClick={async () => {
+                  const r = await auth.signOut();
+                  if (!r.error) location.assign("/");
+                }}
+              >
+                <LogOut />
+                Sign out
+              </button>
+            </>
+          ) : sheet === "guide" || sheet === "privacy" ? (
+            <Info sheet={sheet} />
+          ) : null}
+        </Modal>
+      )}
     </div>
   );
 }

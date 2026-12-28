@@ -1,0 +1,46 @@
+export type Person = { id: string; name: string };
+export type Verdict = { message: string };
+export type Entry = { round: number; at: number } & (
+  | { kind: "turn"; userId: string; text: string | null }
+  | { kind: "verdict"; verdict: Verdict }
+);
+export type RoomSummary = {
+  id: string;
+  title: string;
+  members: Person[];
+  round: number;
+  currentId: string | null;
+  state: "lobby" | "active" | "pending" | "failed" | "closed";
+  updated: number;
+};
+export type Room = RoomSummary & {
+  history: Entry[];
+  invite?: string;
+  version: number;
+};
+export type Action =
+  | {
+      type:
+        | "start"
+        | "rotate"
+        | "close"
+        | "reopen"
+        | "retry"
+        | "skip"
+        | "leave";
+    }
+  | { type: "kick"; userId: string }
+  | { type: "send"; text: string };
+export type Preview = {
+  id: string;
+  title: string;
+  host: string;
+  joined: boolean;
+};
+export type Profile = {
+  user: Person | null;
+  canCreate: boolean;
+  configured: boolean;
+  dev: boolean;
+  rooms: RoomSummary[];
+};

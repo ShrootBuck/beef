@@ -1,0 +1,151 @@
+import { randomUUID } from "node:crypto";
+import { expect, type Page, test } from "@playwright/test";
+import type { Room } from "../lib/types";
+
+async function localLogin(page: Page, name: string, email: string) {
+  const headers = { origin: new URL(page.url()).origin };
+  const credentials = { email, password: "beef-local-test-only" };
+  let response = await page.request.post("/api/auth/sign-up/email", {
+    headers,
+    data: { name, ...credentials },
+  });
+  if ([409, 422].includes(response.status())) {
+    response = await page.request.post("/api/auth/sign-in/email", {
+      headers,
+      data: credentials,
+    });
+  }
+  await expect(response).toBeOK();
+}
+
+async function capture(page: Page, view: string) {
+  await page.evaluate(() => document.fonts.ready);
+  await page.screenshot({
+    path: `/tmp/beef-${view}.png`,
+    animations: "disabled",
+    caret: "hide",
+  });
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+}
+
+const button = (page: Page, name: string) =>
+  page.getByRole("button", { name, exact: true });
+const composer = (page: Page) => page.getByRole("textbox", { name: "Message" });
+
+async function send(page: Page, text: string) {
+  await expect(composer(page)).toBeEditable({ timeout: 15_000 });
+  await composer(page).fill(text);
+  await button(page, "Send").click();
+}
+
+test("a private invite connects two people through a mediated round and a skipped round", async ({
+  page: host,
+  browser,
+  baseURL,
+}) => {
+  test.setTimeout(120_000);
+  const email = process.env.BEEF_OWNER_EMAIL;
+  if (
+    !baseURL ||
+    !email ||
+    !["localhost", "127.0.0.1", "[::1]"].includes(new URL(baseURL).hostname)
+  ) {
+    throw new Error(
+      "Set a local Playwright baseURL and BEEF_OWNER_EMAIL for this test.",
+    );
+  }
+  const { origin } = new URL(baseURL);
+  const mobile = await browser.newContext({
+    baseURL,
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  try {
+    const guest = await mobile.newPage();
+    await host.setViewportSize({ width: 1440, height: 900 });
+    await host
+      .context()
+      .grantPermissions(["clipboard-read", "clipboard-write"], { origin });
+    for (const page of [host, guest]) {
+      await page.goto("/");
+      await expect(button(page, "Sign in with Apple")).toBeEnabled();
+      await capture(page, page === host ? "home" : "phone");
+    }
+    await localLogin(host, "Jay", email);
+    await localLogin(guest, "Mia", `mia-${randomUUID()}@example.com`);
+    await host.bringToFront();
+    await host.reload();
+    await button(host, "New room").click();
+    await host.getByLabel("Topic").fill("Should we split rent equally?");
+    await host.getByLabel("Your name").fill("Jay");
+    const created = host.waitForResponse(
+      (response) =>
+        response.url() === `${origin}/api/rooms` &&
+        response.request().postDataJSON()?.op === "create",
+    );
+    await button(host, "Create room").click();
+    const { id, invite }: Room = await (await created).json();
+    expect(invite).toBeTruthy();
+    await button(host, "Copy invite").click();
+    const readClipboard = () =>
+      host.evaluate(() => navigator.clipboard.readText());
+    await expect.poll(readClipboard).toContain(invite);
+    const link = await readClipboard();
+    expect(new URL(link).origin).toBe(origin);
+    await guest.goto(link);
+    await expect(guest.getByLabel("Your name")).toHaveValue("Mia");
+    await button(guest, "Join room").click();
+    const start = button(host, "Start round");
+    await expect(start).toBeEnabled({ timeout: 15_000 });
+    await capture(host, "lobby");
+    await start.click();
+
+    const first =
+      "I found the apartment, so I took the bigger room. We both use the rest of the place. I think we should split rent 50/50.";
+    const second =
+      "Your room is twice the size of mine and has its own bathroom. Why should we pay the same?";
+    await send(host, first);
+    await expect(guest.getByText(first)).toBeVisible({ timeout: 15_000 });
+    await send(guest, second);
+    const reply =
+      "Mia’s got a point. Jay, would you take the smaller room at the same price?";
+    for (const page of [host, guest]) {
+      await expect(page.getByText(second)).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByText(reply)).toBeVisible({ timeout: 60_000 });
+    }
+    await expect(composer(host)).toBeEditable();
+    await capture(host, "chat");
+    await capture(guest, "mobile");
+
+    await button(host, "Skip turn").click();
+    await expect(composer(guest)).toBeEditable({ timeout: 15_000 });
+    await button(guest, "Skip turn").click();
+    await expect(composer(host)).toBeEditable({ timeout: 15_000 });
+    await host.reload();
+    await expect(composer(host)).toBeEditable();
+    await expect(host.getByText(reply)).toHaveCount(1);
+    const result = await host.request.post("/api/rooms", {
+      headers: { origin },
+      data: { op: "read", id },
+    });
+    await expect(result).toBeOK();
+    const room: Room = await result.json();
+    expect(room.state).toBe("active");
+    expect(room.round).toBe(3);
+    expect(room.currentId).toBe(room.members[0].id);
+    expect(room.history).toMatchObject([
+      { kind: "turn", round: 1, text: first },
+      { kind: "turn", round: 1, text: second },
+      { kind: "verdict", round: 1 },
+      { kind: "turn", round: 2, text: null },
+      { kind: "turn", round: 2, text: null },
+    ]);
+  } finally {
+    await mobile.close();
+  }
+});
