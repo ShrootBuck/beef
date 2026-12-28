@@ -43,7 +43,7 @@ function Members({
   );
   return (
     <div className="members">
-      <h3>{lobby ? "Speaking order" : `Round ${room.round}`}</h3>
+      <h3>Speaking order</h3>
       {room.members.map((person, i) => {
         const current = person.id === room.currentId;
         const entry = turns[i];
@@ -161,7 +161,7 @@ function Lobby({ room, act, busy }: { room: Room; act: Act; busy: boolean }) {
               disabled={!canStart || busy}
               onClick={() => void act({ type: "start" })}
             >
-              Start round
+              Start chat
             </button>
           </div>
           {manual && (
@@ -189,8 +189,8 @@ function Lobby({ room, act, busy }: { room: Room; act: Act; busy: boolean }) {
         <>
           <h2>You’re in</h2>
           <p>
-            {room.members[0].name} will start the first round once everyone’s
-            here. You’ll speak in the order you joined.
+            {room.members[0].name} will start the chat once everyone’s here.
+            You’ll speak in the order you joined.
           </p>
         </>
       )}
@@ -221,7 +221,7 @@ function Timeline({ room }: { room: Room }) {
       }}
     >
       <div role="log" aria-live="polite">
-        {room.history.map((event, i) => {
+        {room.history.map((event) => {
           const pos =
             event.kind === "turn"
               ? room.members.findIndex((m) => m.id === event.userId)
@@ -229,9 +229,6 @@ function Timeline({ room }: { room: Room }) {
           const name = room.members[pos]?.name;
           return (
             <Fragment key={`${event.round}-${pos}`}>
-              {room.history[i - 1]?.round !== event.round && (
-                <div className="divider">Round {event.round}</div>
-              )}
               {event.kind === "turn" && !event.text ? (
                 <p className="skip-line">{name} skipped this turn</p>
               ) : (
@@ -265,9 +262,6 @@ function Timeline({ room }: { room: Room }) {
             </Fragment>
           );
         })}
-        {room.history.at(-1)?.round !== round && round > 0 && (
-          <div className="divider">Round {round}</div>
-        )}
         {!length && (
           <div className="opening">
             <Mark size={40} />

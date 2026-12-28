@@ -632,23 +632,7 @@ aside {
   min-height: 0;
   position: relative;
   scrollbar-color: #33333b transparent;
-  padding: 0 4%;
-}
-.divider {
-  display: flex;
-  align-items: center;
-  gap: 15px;
-  color: #96969f;
-  font-size: 12px;
-  font-weight: 520;
-  margin: 24px auto;
-}
-.divider::before,
-.divider::after {
-  content: "";
-  flex: 1;
-  height: 1px;
-  background: var(--line);
+  padding: 10px 4% 0;
 }
 article {
   display: flex;
@@ -946,9 +930,6 @@ time {
   .mini-art .waves .iris {
     left: auto;
     right: 0;
-  }
-  .divider {
-    margin: 16px 0;
   }
   article,
   .beef-post {

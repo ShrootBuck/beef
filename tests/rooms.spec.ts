@@ -100,7 +100,7 @@ test("a private invite connects two people through a mediated round and a skippe
     await guest.goto(link);
     await expect(guest.getByLabel("Your name")).toHaveValue("Mia");
     await button(guest, "Join room").click();
-    const start = button(host, "Start round");
+    const start = button(host, "Start chat");
     await expect(start).toBeEnabled({ timeout: 15_000 });
     await capture(host, "lobby");
     await start.click();
@@ -117,6 +117,7 @@ test("a private invite connects two people through a mediated round and a skippe
     for (const page of [host, guest]) {
       await expect(page.getByText(second)).toBeVisible({ timeout: 15_000 });
       await expect(page.getByText(reply)).toBeVisible({ timeout: 60_000 });
+      await expect(page.getByText(/^Round \d+$/)).toHaveCount(0);
     }
     await expect(composer(host)).toBeEditable();
     await capture(host, "chat");

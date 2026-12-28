@@ -59,11 +59,11 @@ function Info({ sheet }: { sheet: "guide" | "privacy" }) {
         <p>
           Only people signed in with an invite can join before the host starts.
           People with the link can see the topic and host name after signing in.
-          Once the first round starts, the room locks.
+          Once the chat starts, the room locks.
         </p>
         <p>
           Beef stores messages on its server. It sends the conversation to
-          OpenAI through OpenCode to moderate each round. Web searches may send
+          OpenAI through OpenCode to moderate the chat. Web searches may send
           queries to search providers. Avoid sharing sensitive details.
         </p>
         <p>Closing a room pauses it and keeps its history for members.</p>
@@ -86,7 +86,7 @@ function Info({ sheet }: { sheet: "guide" | "privacy" }) {
         [
           Mark,
           "Hear from Beef",
-          "After the round, your AI moderator weighs in. It can check the web, challenge a shaky argument, or suggest a way forward. Then you go again.",
+          "After everyone speaks or skips, your AI moderator weighs in. It can check the web, challenge a shaky argument, or suggest a way forward. Then you go again.",
         ],
       ].map(([Icon, title, body]) => (
         <div key={String(title)} className="step">
@@ -291,8 +291,7 @@ function Dashboard({
                 <h3>{room.title}</h3>
                 <small>
                   {room.members.length}{" "}
-                  {room.members.length === 1 ? "person" : "people"} ·{" "}
-                  {room.round ? `Round ${room.round}` : "Lobby"}
+                  {room.members.length === 1 ? "person" : "people"}
                 </small>
               </div>
               <span className={room.currentId === user.id ? "active" : ""}>
