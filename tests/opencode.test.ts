@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, type RequestListener } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { z } from "zod";
 import {
   closeOpenCode,
@@ -18,10 +18,33 @@ type RequestData = {
   tools?: { function: { name: string } }[];
 };
 
-test("the real CLI isolates rooms and only sees permitted tools", async () => {
+async function localProvider(t: TestContext, handler: RequestListener) {
   const home = await mkdtemp(join(tmpdir(), "beef-test-"));
+  const api = createServer(handler);
+  const { OPENCODE_HOME, OPENCODE_MODEL } = process.env;
+  t.after(async () => {
+    await closeOpenCode();
+    api.close();
+    api.closeAllConnections();
+    if (OPENCODE_HOME) process.env.OPENCODE_HOME = OPENCODE_HOME;
+    else delete process.env.OPENCODE_HOME;
+    if (OPENCODE_MODEL) process.env.OPENCODE_MODEL = OPENCODE_MODEL;
+    else delete process.env.OPENCODE_MODEL;
+    await rm(home, { recursive: true, force: true });
+  });
+
+  await new Promise<void>((resolve) => api.listen(0, "127.0.0.1", resolve));
+  const address = api.address();
+  assert(address && typeof address === "object");
+  process.env.OPENCODE_MODEL = await configureProvider(home, address.port);
+  process.env.OPENCODE_HOME = home;
+  await warmOpenCode();
+  return home;
+}
+
+test("the real CLI isolates rooms and only sees permitted tools", async (t) => {
   const requests: RequestData[] = [];
-  const api = createServer(async (req, res) => {
+  const home = await localProvider(t, async (req, res) => {
     let raw = "";
     for await (const data of req) raw += data;
     const request = JSON.parse(raw) as RequestData;
@@ -47,47 +70,75 @@ test("the real CLI isolates rooms and only sees permitted tools", async () => {
       "first result",
     );
   });
-  const { OPENCODE_HOME, OPENCODE_MODEL } = process.env;
-  try {
-    await new Promise<void>((resolve) => api.listen(0, "127.0.0.1", resolve));
-    const address = api.address();
-    assert(address && typeof address === "object");
-    process.env.OPENCODE_MODEL = await configureProvider(home, address.port);
-    process.env.OPENCODE_HOME = home;
-    await warmOpenCode();
-    const [first, second] = await Promise.all([
-      generateOpenCode({ system: "Room A", prompt: "first" }),
-      generateOpenCode({
-        system: "Room B",
-        signal: AbortSignal.timeout(8000),
-        prompt: "second",
-        webSearch: true,
-        schema: z.toJSONSchema(z.object({ message: z.string() })),
-      }),
-    ]);
-    assert.equal(first.text, "first result");
-    assert.deepEqual(JSON.parse(second.text), { message: "second result" });
-    assert(requests.length === 4 || requests.length === 5);
-    for (const { messages, tools } of requests) {
-      const roomA = messages.some((message) => message.content === "first");
-      assert(JSON.stringify(messages).includes(roomA ? "Room A" : "Room B"));
-      assert(!JSON.stringify(messages).includes(roomA ? "Room B" : "Room A"));
-      assert.deepEqual(
-        (tools ?? []).map((tool) => tool.function.name).sort(),
-        roomA ? [] : ["beef_submit", "websearch"],
-      );
-    }
-    assert(!(await readdir(home)).some((path) => path.startsWith("room-")));
-  } finally {
-    await closeOpenCode();
-    api.close();
-    api.closeAllConnections();
-    if (OPENCODE_HOME) process.env.OPENCODE_HOME = OPENCODE_HOME;
-    else delete process.env.OPENCODE_HOME;
-    if (OPENCODE_MODEL) process.env.OPENCODE_MODEL = OPENCODE_MODEL;
-    else delete process.env.OPENCODE_MODEL;
-    await rm(home, { recursive: true, force: true });
+  const [first, second] = await Promise.all([
+    generateOpenCode({ system: "Room A", prompt: "first" }),
+    generateOpenCode({
+      system: "Room B",
+      signal: AbortSignal.timeout(8000),
+      prompt: "second",
+      webSearch: true,
+      schema: z.toJSONSchema(z.object({ message: z.string() })),
+    }),
+  ]);
+  assert.equal(first.text, "first result");
+  assert.deepEqual(JSON.parse(second.text), { message: "second result" });
+  assert(requests.length === 4 || requests.length === 5);
+  for (const { messages, tools } of requests) {
+    const roomA = messages.some((message) => message.content === "first");
+    assert(JSON.stringify(messages).includes(roomA ? "Room A" : "Room B"));
+    assert(!JSON.stringify(messages).includes(roomA ? "Room B" : "Room A"));
+    assert.deepEqual(
+      (tools ?? []).map((tool) => tool.function.name).sort(),
+      roomA ? [] : ["beef_submit", "websearch"],
+    );
   }
+  assert(!(await readdir(home)).some((path) => path.startsWith("room-")));
+});
+
+test("a lost wait response recovers only validated, uncancelled submissions", async (t) => {
+  const send = globalThis.fetch;
+  let lost = 0;
+  let cancel: AbortController | undefined;
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (...args: Parameters<typeof fetch>) => {
+      const response = await send(...args);
+      if (response.url.endsWith("/wait")) {
+        lost++;
+        cancel?.abort();
+        throw new Error("lost response");
+      }
+      return response;
+    },
+  );
+  let submission: { message: string } | null = { message: "accepted" };
+  const home = await localProvider(t, (req, res) => {
+    req.resume();
+    respond(res, submission, "unvalidated reply");
+  });
+  const input = {
+    system: "Room",
+    prompt: "question",
+    schema: z.toJSONSchema(z.object({ message: z.string() })),
+    signal: AbortSignal.timeout(8000),
+  };
+  const result = await generateOpenCode(input);
+  assert.deepEqual(JSON.parse(result.text), submission);
+
+  submission = null;
+  await assert.rejects(generateOpenCode(input), {
+    message: "OpenCode generation failed. Check the model and provider login.",
+  });
+
+  submission = { message: "cancelled" };
+  cancel = new AbortController();
+  const signal = AbortSignal.any([cancel.signal, input.signal]);
+  await assert.rejects(generateOpenCode({ ...input, signal }), {
+    name: "AbortError",
+  });
+  assert.equal(lost, 3);
+  assert(!(await readdir(home)).some((path) => path.startsWith("room-")));
 });
 
 test("only the five search keys pass through the provider allowlist", () => {

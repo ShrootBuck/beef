@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 import test, { after } from "node:test";
 import { promisify } from "node:util";
+import { conversationContext } from "../lib/mediator.ts";
 import type { Action, Room } from "../lib/types";
 
 const {
@@ -115,6 +116,58 @@ test("room IDs cannot grant access and only the lobby host sees the invite", () 
   assert.throws(() => get(guest.id, id), { status: 404 });
 });
 
+test("conditional reads check membership before skipping unchanged rooms", () => {
+  const { id, invite, version } = create(host, "Check for updates");
+  assert(invite);
+  assert.equal(get(host.id, id, version), null);
+  assert.throws(() => get(guest.id, id, version), { status: 404 });
+  const joined = join(guest, invite);
+  assert.deepEqual(get(guest.id, id, version), joined);
+  assert.equal(get(guest.id, id, joined.version), null);
+  const kicked = apply(joined, host.id, { type: "kick", userId: guest.id });
+  assert.throws(() => get(guest.id, id, kicked.version), { status: 404 });
+});
+
+test("names are distinct within each room, including the moderator", () => {
+  const lobby = create({ ...host, name: "René M" }, "Who goes first?");
+  const { invite } = lobby;
+  assert(invite);
+  assert.throws(
+    () => join({ ...guest, name: " Rene\u0301  m " }, invite),
+    /already in this room/,
+  );
+  assert.throws(() => join({ ...guest, name: "bEeF" }, invite), /moderator/);
+  assert.deepEqual(get(host.id, lobby.id), lobby);
+
+  const joined = join({ ...guest, name: " René J " }, invite);
+  assert.equal(joined.members[1].name, "René J");
+  assert.deepEqual(join({ ...guest, name: "René M" }, invite), joined);
+  const other = create(host, "Another room");
+  assert(other.invite);
+  assert.equal(
+    join({ ...guest, name: "René M" }, other.invite).members[1].name,
+    "René M",
+  );
+});
+
+test("duplicate and moderator names roll back creation for hosts and test participants", () => {
+  const before = list(host.id);
+  assert.throws(
+    () => create({ ...host, name: " Beef " }, "Topic"),
+    /moderator/,
+  );
+  assert.throws(() => create(host, "Topic", ["BEEF"]), /moderator/);
+  assert.throws(
+    () => create(host, "Topic", ["hector"]),
+    /already in this room/,
+  );
+  assert.throws(
+    () => create(host, "Topic", ["Mia", "MIA"]),
+    /already in this room/,
+  );
+  assert.deepEqual(list(host.id), before);
+});
+
 test("only the current person can skip and passes go in join order without mediation", () => {
   const { invite } = create(host, "Choose a day");
   assert(invite);
@@ -145,6 +198,84 @@ test("only the current person can skip and passes go in join order without media
   assert.equal(end.currentId, host.id);
   assert.equal(end.history.length, 3);
   assert.equal(claim(), null);
+});
+
+test("only the host can pass another speaker at the one-minute mark", (t) => {
+  const { invite } = create(host, "What should we do?");
+  assert(invite);
+  join(guest, invite);
+  const lobby = join(third, invite);
+  assert.throws(() => apply(lobby, host.id, { type: "pass" }), RoomError);
+  const active = apply(lobby, host.id, { type: "start" });
+  let now = active.updated + 60_000;
+  t.mock.method(Date, "now", () => now);
+  assert.throws(() => apply(active, host.id, { type: "pass" }), /another/);
+  const waiting = apply(active, host.id, { type: "skip" });
+  now += 59_999;
+  assert.throws(() => apply(waiting, host.id, { type: "pass" }), /minute/);
+  now++;
+  assert.throws(() => apply(waiting, third.id, { type: "pass" }), {
+    status: 403,
+  });
+  assert.deepEqual(get(host.id, waiting.id), waiting);
+  const passed = apply(waiting, host.id, { type: "pass" });
+  assert.equal(passed.currentId, third.id);
+  assert.equal(passed.round, waiting.round + 1);
+  assert.equal(passed.version, waiting.version + 1);
+  assert.equal(claim(), null);
+  assert.deepEqual(get(guest.id, passed.id).history, [
+    ...waiting.history,
+    {
+      kind: "turn",
+      userId: guest.id,
+      at: now,
+      round: waiting.round,
+      text: null,
+      hostPassed: true,
+    },
+  ]);
+  assert.throws(
+    () => apply(waiting, guest.id, { type: "send", text: "I’m here" }),
+    /changed/,
+  );
+  assert.throws(() => apply(passed, host.id, { type: "pass" }), /minute/);
+  const skipped = apply(passed, third.id, { type: "skip" });
+  assert.equal(skipped.currentId, host.id);
+  now += 60_000;
+  assert.throws(() => apply(passed, host.id, { type: "pass" }), /changed/);
+
+  const { participants, transcript } = conversationContext(skipped);
+  assert.equal(participants[0].skips, 1);
+  assert.equal(participants[1].skips, 0);
+  assert.equal(participants[1].turnsPassedByHost, 1);
+  assert.deepEqual(transcript, [
+    { speaker: "p1", message: null },
+    { hostPassed: "p2" },
+    { speaker: "p3", message: null },
+  ]);
+});
+
+test("waiting for Beef and time spent closed do not count against a speaker", (t) => {
+  const waiting = pending();
+  let now = waiting.updated + 60_000;
+  t.mock.method(Date, "now", () => now);
+  assert.throws(
+    () => apply(waiting, host.id, { type: "pass" }),
+    /Wait for Beef/,
+  );
+  const job = claim();
+  assert(job);
+  finish(job.id, job.version, { message: "Gita?", nextId: guest.id });
+  const active = get(host.id, job.id);
+  assert.throws(() => apply(active, host.id, { type: "pass" }), /minute/);
+  now += 60_000;
+  const closed = apply(active, host.id, { type: "close" });
+  now += 60_000;
+  assert.throws(() => apply(closed, host.id, { type: "pass" }), /closed/);
+  const resumed = apply(closed, host.id, { type: "reopen" });
+  assert.throws(() => apply(resumed, host.id, { type: "pass" }), /minute/);
+  now += 60_000;
+  assert.equal(apply(resumed, host.id, { type: "pass" }).currentId, host.id);
 });
 
 test("Beef can ask for clarification, then call on someone out of order", () => {

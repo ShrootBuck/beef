@@ -111,6 +111,13 @@
       "skillPath": "skills/shadcn/SKILL.md",
       "source": "shadcn-ui/ui",
       "sourceType": "github"
+    },
+    "words": {
+      "commit": "0e2e2a12480b749e7d7315d494650c8de448b15a",
+      "computedHash": "d218623ff1e816c03c055a603dade1a8b9e8a7a72b01190fb160c675a64b1dc9",
+      "skillPath": "skills/words/SKILL.md",
+      "source": "pierrecomputer/pierre",
+      "sourceType": "github"
     }
   },
   "version": 2

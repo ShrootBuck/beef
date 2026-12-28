@@ -89,8 +89,18 @@ test("a private invite connects two people with a reply per message and instant 
         response.request().postDataJSON()?.op === "create",
     );
     await button(host, "Create room").click();
-    const { id, invite }: Room = await (await created).json();
+    const initial: Room = await (await created).json();
+    expect(initial.invite).toBeTruthy();
+    await button(host, "Reset invite link").click();
+    const rotated = host.waitForResponse(
+      (response) =>
+        response.url() === `${origin}/api/rooms` &&
+        response.request().postDataJSON()?.action?.type === "rotate",
+    );
+    await button(host, "Reset link").click();
+    const { id, invite }: Room = await (await rotated).json();
     expect(invite).toBeTruthy();
+    expect(invite).not.toBe(initial.invite);
     await button(host, "Copy invite").click();
     const readClipboard = () =>
       host.evaluate(() => navigator.clipboard.readText());
@@ -103,18 +113,35 @@ test("a private invite connects two people with a reply per message and instant 
     const start = button(host, "Start chat");
     await expect(start).toBeEnabled({ timeout: 15_000 });
     await capture(host, "lobby");
+    await button(host, "Remove Mia").click();
+    await button(host, "Cancel").click();
     await start.click();
 
     const first =
       "I found the apartment, so I took the bigger room. We both use the rest of the place. I think we should split rent 50/50.";
     const second =
       "Your room is twice the size of mine and has its own bathroom. Why should we pay the same?";
+    await expect(guest.getByText("Waiting for Jay")).toBeVisible({
+      timeout: 15_000,
+    });
+    await composer(guest).fill(second);
+    await expect(button(guest, "Send")).toBeDisabled();
+    await button(guest, "Room details").click();
+    await expect(button(guest, "Room details")).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    await expect(composer(guest)).toBeHidden();
+    await button(guest, "Room details").click();
+    await expect(composer(guest)).toHaveValue(second);
     await send(host, first);
     await expect(guest.getByText(first)).toBeVisible({ timeout: 15_000 });
     await expect(
       guest.getByText("Mia, how do the two rooms compare?"),
     ).toBeVisible({ timeout: 15000 });
-    await send(guest, second);
+    await expect(composer(guest)).toHaveValue(second);
+    await expect(button(guest, "Send")).toBeEnabled();
+    await button(guest, "Send").click();
     const reply =
       "Mia’s got a point. Jay, would you take the smaller room at the same price?";
     for (const page of [host, guest]) {
@@ -126,10 +153,15 @@ test("a private invite connects two people with a reply per message and instant 
     await capture(host, "chat");
     await capture(guest, "mobile");
 
+    await composer(host).fill("Saving this for later.");
     await button(host, "Skip turn").click();
-    await expect(composer(guest)).toBeEditable({ timeout: 15_000 });
+    await expect(button(guest, "Skip turn")).toBeVisible({ timeout: 15_000 });
+    await expect(composer(guest)).toHaveValue("");
+    await expect(button(host, "Pass turn")).toBeHidden();
+    await expect(button(host, "Send")).toBeDisabled();
     await button(guest, "Skip turn").click();
-    await expect(composer(host)).toBeEditable({ timeout: 15_000 });
+    await expect(button(host, "Send")).toBeEnabled({ timeout: 15_000 });
+    await expect(composer(host)).toHaveValue("Saving this for later.");
     await host.reload();
     await expect(composer(host)).toBeEditable();
     await expect(host.getByText(reply)).toHaveCount(1);
@@ -200,7 +232,25 @@ test("test owners follow the speaker automatically while participant links stay 
       })
     ).status(),
   ).toBe(403);
+  expect(
+    (
+      await post({
+        op: "act",
+        id,
+        seat,
+        version: view.version,
+        action: { type: "pass" },
+      })
+    ).status(),
+  ).toBe(403);
   const selected = select.locator("option:checked");
+  await composer(page).fill("Jay’s draft");
+  await select.selectOption({ label: "Mia" });
+  await expect(composer(page)).toHaveValue("");
+  await composer(page).fill("Mia’s draft");
+  await expect(button(page, "Send")).toBeDisabled();
+  await select.selectOption({ label: "Jay" });
+  await expect(composer(page)).toHaveValue("Jay’s draft");
   await send(page, "Rent is unfair.");
   await expect(page.getByText("Jay, what split do you want?")).toBeVisible({
     timeout: 15000,
@@ -208,6 +258,7 @@ test("test owners follow the speaker automatically while participant links stay 
   await expect(selected).toHaveText("Jay");
   await send(page, "I have the bigger room but rent should be equal.");
   await expect(selected).toHaveText("Mia", { timeout: 15000 });
+  await expect(composer(page)).toHaveValue("Mia’s draft");
   await page.reload();
   await expect(selected).toHaveText("Mia");
   await expect(composer(page)).toBeEditable();

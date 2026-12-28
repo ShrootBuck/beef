@@ -1,30 +1,31 @@
 "use client";
 import {
   ArrowLeft,
-  ArrowUp,
   Check,
-  CircleCheck,
   Copy,
   DoorOpen,
-  FastForward,
   LockKeyhole,
-  RefreshCw,
   RotateCcw,
+  Share,
   UserMinus,
   Users,
   X,
 } from "lucide-react";
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import type { Action, Person, Room } from "@/lib/types";
-import { api, feedback, RequestError } from "./api";
-import { Mark, Waves } from "./graphics";
+import { api, feedback, invalidLink, poll, RequestError } from "./api";
+import { Composer, HostPass } from "./composer";
+import { Avatar, Mark, Waves } from "./graphics";
+import { ConfirmAction } from "./modal";
 
-function Avatar({ name, position }: { name: string; position: number }) {
-  return (
-    <span className={`avatar color${position % 5}`}>{name.slice(0, 1)}</span>
-  );
-}
-type Act = (action: Action) => Promise<void>;
+type Act = (action: Action) => Promise<boolean>;
 function Members({
   room,
   user,
@@ -38,8 +39,13 @@ function Members({
 }) {
   const lobby = room.state === "lobby";
   const host = !room.seat && room.members[0].id === user.id;
+  const speaker = room.members.find((m) => m.id === room.currentId);
   return (
     <div className="members">
+      <div className="mobile-topic">
+        <small>Topic</small>
+        <h3>{room.title}</h3>
+      </div>
       <h3>Participants</h3>
       {room.members.map((person, i) => {
         const current = person.id === room.currentId;
@@ -52,22 +58,27 @@ function Members({
                 {!room.links && user.id === person.id && " (you)"}
               </b>
               <small className={current ? "active" : ""}>
-                {current ? "Speaking" : i === 0 ? "Host" : "Participant"}
+                {current
+                  ? i === 0
+                    ? "Host · Speaking"
+                    : "Speaking"
+                  : i === 0
+                    ? "Host"
+                    : "Participant"}
               </small>
             </div>
             {lobby && host && i > 0 && (
-              <button
-                type="button"
+              <ConfirmAction
                 className="icon"
                 aria-label={`Remove ${person.name}`}
                 disabled={busy}
-                onClick={() => {
-                  if (confirm("Remove this person and reset the invite link?"))
-                    void act({ type: "kick", userId: person.id });
-                }}
+                question={`Remove ${person.name}?`}
+                description="The current invite will stop working. Anyone else who hasn’t joined yet will need a new link."
+                actionLabel="Remove"
+                onConfirm={() => void act({ type: "kick", userId: person.id })}
               >
                 <UserMinus />
-              </button>
+              </ConfirmAction>
             )}
             {current && <span className="dot" />}
           </div>
@@ -85,17 +96,28 @@ function Members({
         </div>
       </div>
       {host && (
-        <button
-          className="secondary wide"
-          type="button"
-          disabled={busy || room.state === "pending"}
-          onClick={() =>
-            void act({ type: room.state === "closed" ? "reopen" : "close" })
-          }
-        >
-          <DoorOpen />
-          {room.state === "closed" ? "Reopen room" : "Close room"}
-        </button>
+        <div className="host-actions">
+          {room.test && speaker && speaker.id !== user.id && (
+            <HostPass
+              key={room.version}
+              room={room}
+              speaker={speaker}
+              busy={busy}
+              act={act}
+            />
+          )}
+          <button
+            className="secondary wide"
+            type="button"
+            disabled={busy || room.state === "pending"}
+            onClick={() =>
+              void act({ type: room.state === "closed" ? "reopen" : "close" })
+            }
+          >
+            <DoorOpen />
+            {room.state === "closed" ? "Reopen room" : "Close room"}
+          </button>
+        </div>
       )}
       {lobby && !host && (
         <button
@@ -115,8 +137,16 @@ function Lobby({ room, act, busy }: { room: Room; act: Act; busy: boolean }) {
   const [copied, setCopied] = useState(false);
   const [manual, setManual] = useState("");
   const canStart = room.members.length > 1;
+  const url = `${location.origin}/#join/${room.invite}`;
+  async function share() {
+    try {
+      await navigator.share({ url, title: "Join my room on Beef" });
+    } catch (e) {
+      if (!(e instanceof DOMException && e.name === "AbortError"))
+        setManual(url);
+    }
+  }
   async function copy() {
-    const url = `${location.origin}/#join/${room.invite}`;
     try {
       await navigator.clipboard.writeText(url);
       setCopied(true);
@@ -135,22 +165,47 @@ function Lobby({ room, act, busy }: { room: Room; act: Act; busy: boolean }) {
         <>
           <h2>{canStart ? "Everyone here?" : "Invite someone"}</h2>
           <p>
-            Share the link with everyone you want in the room. Once you start,
-            the group is locked and you speak first.
+            {canStart
+              ? "Once you start, no one else can join. You’ll go first."
+              : "Send a private link to the people you want here. You can start as soon as someone joins."}
           </p>
+          <div className="joined" aria-live="polite">
+            {room.members.slice(1).map((person, i) => (
+              <span key={person.id}>
+                <Avatar name={person.name} position={i + 1} />
+                {person.name}
+              </span>
+            ))}
+          </div>
           <div className="actions">
-            <button className="secondary" type="button" onClick={copy}>
+            <button
+              className={canStart ? "secondary" : "primary"}
+              type="button"
+              onClick={copy}
+            >
               {copied ? <Check /> : <Copy />}
               {copied ? "Copied" : "Copy invite"}
             </button>
-            <button
-              className="primary"
-              type="button"
-              disabled={!canStart || busy}
-              onClick={() => void act({ type: "start" })}
-            >
-              Start chat
-            </button>
+            {typeof navigator.share === "function" && (
+              <button
+                className="secondary share"
+                type="button"
+                aria-label="Share invite"
+                onClick={share}
+              >
+                <Share />
+              </button>
+            )}
+            {canStart && (
+              <button
+                className="primary"
+                type="button"
+                disabled={busy}
+                onClick={() => void act({ type: "start" })}
+              >
+                Start chat
+              </button>
+            )}
           </div>
           {manual && (
             <input
@@ -160,18 +215,23 @@ function Lobby({ room, act, busy }: { room: Room; act: Act; busy: boolean }) {
               onFocus={(e) => e.target.select()}
             />
           )}
-          <button
-            type="button"
+          {!canStart && (
+            <small className="waiting" aria-live="polite">
+              <span className="dot" />
+              Waiting for someone to join
+            </small>
+          )}
+          <ConfirmAction
             className="muted"
             disabled={busy}
-            onClick={() => {
-              if (confirm("Disable the previous link and get a new invite?"))
-                void act({ type: "rotate" });
-            }}
+            question="Reset the invite link?"
+            description="The old link will stop working. Everyone already here will stay in the room."
+            actionLabel="Reset link"
+            onConfirm={() => void act({ type: "rotate" })}
           >
             <RotateCcw />
             Reset invite link
-          </button>
+          </ConfirmAction>
         </>
       ) : (
         <>
@@ -186,29 +246,47 @@ function Lobby({ room, act, busy }: { room: Room; act: Act; busy: boolean }) {
   );
 }
 
+function Timestamp({ at }: { at: number }) {
+  const date = new Date(at);
+  return (
+    <time dateTime={date.toISOString()} title={date.toLocaleString()}>
+      {date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+    </time>
+  );
+}
+
 function Timeline({ room }: { room: Room }) {
   const panel = useRef<HTMLDivElement>(null);
   const sticky = useRef(true);
   const [unread, setUnread] = useState(false);
   const length = room.history.length;
-  const round = room.round;
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = panel.current;
-    if (!el || !round) return;
+    if (!el) return;
     if (sticky.current || !length) el.scrollTop = el.scrollHeight;
     else setUnread(true);
-  }, [length, round]);
+  }, [length]);
+  useEffect(() => {
+    const el = panel.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => {
+      if (sticky.current && el.clientHeight) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
   return (
     <div
       className="timeline"
       ref={panel}
       onScroll={(e) => {
         const el = e.currentTarget;
+        if (!el.clientHeight) return;
         sticky.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
         if (sticky.current) setUnread(false);
       }}
     >
-      <div role="log" aria-live="polite">
+      <div role="log" aria-live="polite" aria-label="Conversation">
         {room.history.map((event) => {
           const pos =
             event.kind === "turn"
@@ -218,7 +296,12 @@ function Timeline({ room }: { room: Room }) {
           return (
             <Fragment key={`${event.round}-${pos}`}>
               {event.kind === "turn" && !event.text ? (
-                <p className="skip-line">{name} skipped this turn</p>
+                <p className="skip-line">
+                  {event.hostPassed
+                    ? `${room.members[0].name} (host) passed ${name}’s turn`
+                    : `${name} skipped this turn`}
+                  <Timestamp at={event.at} />
+                </p>
               ) : (
                 <article className={pos === -1 ? "beef-post" : ""}>
                   {name ? (
@@ -232,12 +315,7 @@ function Timeline({ room }: { room: Room }) {
                     <div className="byline">
                       <b>{name || "Beef"}</b>
                       {!name && <em>AI</em>}
-                      <time>
-                        {new Date(event.at).toLocaleTimeString([], {
-                          hour: "numeric",
-                          minute: "2-digit",
-                        })}
-                      </time>
+                      <Timestamp at={event.at} />
                     </div>
                     <p>
                       {event.kind === "turn"
@@ -253,11 +331,17 @@ function Timeline({ room }: { room: Room }) {
         {!length && (
           <div className="opening">
             <Mark size={40} />
-            <h3>Let’s hear it.</h3>
-            <p>
-              The host goes first. Beef replies to each message and decides who
-              speaks next.
-            </p>
+            {room.state === "closed" ? (
+              <h3>No messages yet</h3>
+            ) : (
+              <>
+                <h3>Let’s hear it.</h3>
+                <p>
+                  The host goes first. Beef replies to each message and decides
+                  who speaks next.
+                </p>
+              </>
+            )}
           </div>
         )}
       </div>
@@ -292,7 +376,6 @@ export function Conversation({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [offline, setOffline] = useState(false);
-  const [draft, setDraft] = useState("");
   const [details, setDetails] = useState(false);
   const [role, setRole] = useState(user.id);
   const [copied, setCopied] = useState("");
@@ -302,46 +385,47 @@ export function Conversation({
       version.current = next.version;
       if (next.links && next.currentId) {
         setRole(next.currentId);
-        setDraft("");
         setCopied("");
       }
       setRoom(next);
       setError("");
     }
   }, []);
-  useEffect(() => {
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
-    async function poll() {
-      try {
-        const next = await api<Room | null>({
-          op: "read",
-          seat,
-          id,
-          version: version.current,
-        });
-        if (stopped) return;
-        setOffline(false);
-        if (next) update(next);
-      } catch (e) {
-        if (stopped) return;
-        if (e instanceof RequestError && e.status === 404) {
-          setRoom(undefined);
-          setError(e.message);
-          return;
+  useEffect(
+    () =>
+      poll(async (signal) => {
+        try {
+          const next = await api<Room | null>(
+            {
+              op: "read",
+              seat,
+              id,
+              version: version.current,
+            },
+            signal,
+          );
+          if (signal.aborted) return false;
+          setOffline(false);
+          if (next) update(next);
+        } catch (e) {
+          if (signal.aborted) return false;
+          if (invalidLink(e)) {
+            setRoom(undefined);
+            setError(
+              e instanceof RequestError && e.status === 400
+                ? "This room link is invalid. Ask the host for a new one."
+                : feedback(e),
+            );
+            return false;
+          }
+          setOffline(true);
         }
-        setOffline(true);
-      }
-      timer = setTimeout(poll, document.hidden ? 4000 : 1200);
-    }
-    void poll();
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-    };
-  }, [id, update, seat]);
+        return true;
+      }, 1200),
+    [id, update, seat],
+  );
   async function act(action: Action) {
-    if (!room || busy) return;
+    if (!room || busy) return false;
     setBusy(true);
     setError("");
     try {
@@ -359,15 +443,16 @@ export function Conversation({
       });
       if (!next) {
         home();
-        return;
+        return true;
       }
       update(
         room.links ? { ...next, links: room.links, seat: undefined } : next,
       );
-      if (action.type === "send" || action.type === "skip") setDraft("");
       setDetails(false);
+      return true;
     } catch (e) {
       setError(feedback(e));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -380,7 +465,7 @@ export function Conversation({
       </main>
     );
   const actor = room.seat ?? role;
-  const mine = room.currentId === actor;
+  const host = !room.seat && user.id === room.members[0].id;
   const person = room.members.find((m) => m.id === actor);
   async function copyRole() {
     const url = `${location.origin}/#play/${id}/${room?.links?.[actor]}`;
@@ -392,18 +477,14 @@ export function Conversation({
       window.prompt("Copy participant link", url);
     }
   }
-  const speaker = room.members.find((m) => m.id === room.currentId);
   const lobby = room.state === "lobby";
-  function send() {
-    if (mine && draft.trim() && !busy) void act({ type: "send", text: draft });
-  }
   return (
     <main className="conversation">
       <div className="room-head">
         <a href="#rooms" aria-label="Back to rooms" className="icon">
           <ArrowLeft />
         </a>
-        <h1>{room.title}</h1>
+        <h1 title={room.title}>{room.title}</h1>
         <small>
           <LockKeyhole />
           Private
@@ -412,6 +493,8 @@ export function Conversation({
           type="button"
           className="secondary toggle"
           aria-label="Room details"
+          aria-expanded={details}
+          aria-controls="room-details"
           onClick={() => setDetails(!details)}
         >
           {details ? (
@@ -435,7 +518,6 @@ export function Conversation({
                 value={role}
                 onChange={(e) => {
                   setRole(e.target.value);
-                  setDraft("");
                   setCopied("");
                 }}
               >
@@ -455,6 +537,21 @@ export function Conversation({
           )}
         </div>
       )}
+      {(error || offline) && (
+        <p role="alert" className="error connection">
+          {error || "Reconnecting…"}
+          {error && (
+            <button
+              type="button"
+              className="icon"
+              aria-label="Dismiss error"
+              onClick={() => setError("")}
+            >
+              <X />
+            </button>
+          )}
+        </p>
+      )}
       <div className="room-body">
         <section className={details ? "covered" : ""}>
           {lobby ? (
@@ -462,90 +559,17 @@ export function Conversation({
           ) : (
             <>
               <Timeline room={room} />
-              <div className="compose" aria-live="polite">
-                {room.state === "active" ? (
-                  <>
-                    <div className="turn-label">
-                      <b className={mine ? "active" : ""}>
-                        {mine
-                          ? room.links
-                            ? `Replying as ${speaker?.name}`
-                            : "Your turn"
-                          : `Waiting for ${speaker?.name}`}
-                      </b>
-                      {mine && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void act({ type: "skip" })}
-                        >
-                          Skip turn
-                          <FastForward />
-                        </button>
-                      )}
-                    </div>
-                    <div className="composer">
-                      <textarea
-                        aria-label="Message"
-                        placeholder={
-                          mine ? "Say your piece…" : "Wait for your turn…"
-                        }
-                        maxLength={5000}
-                        value={draft}
-                        readOnly={!mine}
-                        onChange={(e) => setDraft(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (
-                            e.key === "Enter" &&
-                            !e.shiftKey &&
-                            !e.nativeEvent.isComposing &&
-                            matchMedia("(pointer:fine)").matches
-                          ) {
-                            e.preventDefault();
-                            send();
-                          }
-                        }}
-                      />
-                      <button
-                        type="button"
-                        aria-label="Send"
-                        className="primary"
-                        onClick={send}
-                        disabled={busy || !mine || !draft.trim()}
-                      >
-                        <ArrowUp />
-                      </button>
-                    </div>
-                  </>
-                ) : room.state === "pending" ? (
-                  <div className="notice">
-                    <Mark size={24} />
-                    Beef is thinking…
-                  </div>
-                ) : room.state === "closed" ? (
-                  <div className="notice">
-                    <CircleCheck />
-                    Room closed
-                  </div>
-                ) : (
-                  <div className="notice">
-                    Beef couldn’t respond.
-                    <button
-                      type="button"
-                      className="secondary"
-                      disabled={busy}
-                      onClick={() => void act({ type: "retry" })}
-                    >
-                      <RefreshCw />
-                      Retry
-                    </button>
-                  </div>
-                )}
-              </div>
+              <Composer
+                room={room}
+                actor={actor}
+                host={host}
+                act={act}
+                busy={busy}
+              />
             </>
           )}
         </section>
-        <aside className={details ? "show" : ""}>
+        <aside id="room-details" className={details ? "show" : ""}>
           <Members
             room={room}
             user={room.seat && person ? person : user}
@@ -554,11 +578,6 @@ export function Conversation({
           />
         </aside>
       </div>
-      {(error || offline) && (
-        <p role="alert" className="error toast">
-          {error || "Reconnecting…"}
-        </p>
-      )}
     </main>
   );
 }

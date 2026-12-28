@@ -5,12 +5,13 @@ export class RequestError extends Error {
     this.status = status;
   }
 }
-export async function api<T>(data: object): Promise<T> {
+export async function api<T>(data: object, signal?: AbortSignal): Promise<T> {
+  const timeout = AbortSignal.timeout(12000);
   const res = await fetch("/api/rooms", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
-    signal: AbortSignal.timeout(12000),
+    signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
   });
   if (res.status === 401) window.location.reload();
   const body = await res.json();
@@ -19,4 +20,34 @@ export async function api<T>(data: object): Promise<T> {
 }
 export function feedback(e: unknown) {
   return e instanceof RequestError ? e.message : "Connection lost. Try again.";
+}
+
+export function invalidLink(e: unknown) {
+  return e instanceof RequestError && [400, 403, 404, 409].includes(e.status);
+}
+
+// One read at a time. Catch up immediately on returning to a tab or reconnecting.
+export function poll(
+  read: (signal: AbortSignal) => Promise<boolean>,
+  interval: number,
+) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  async function run() {
+    clearTimeout(timer);
+    timer = undefined;
+    if ((await read(signal)) && !signal.aborted)
+      timer = setTimeout(run, document.hidden ? 15000 : interval);
+  }
+  function resume() {
+    if (timer && !document.hidden) void run();
+  }
+  document.addEventListener("visibilitychange", resume, { signal });
+  window.addEventListener("online", resume, { signal });
+  void run();
+  return () => {
+    controller.abort();
+    clearTimeout(timer);
+  };
 }

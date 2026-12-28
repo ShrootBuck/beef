@@ -365,6 +365,15 @@ export async function generateOpenCode(input: Generation) {
       await client.session
         .interrupt({ sessionID }, { signal: AbortSignal.timeout(2000) })
         .catch(() => {});
+      // A disconnected wait or a timeout can race a successful submission.
+      // Recover only validated tool input, never a partial text response.
+      if (input.schema && !input.signal?.aborted) {
+        const result = await client.experimental.session
+          .export({ sessionID }, { signal: AbortSignal.timeout(2000) })
+          .then(submitted)
+          .catch(() => null);
+        if (result && !input.signal?.aborted) return result;
+      }
     }
     signal.throwIfAborted();
     // Raw provider and CLI errors can quote private messages or HTTP headers.

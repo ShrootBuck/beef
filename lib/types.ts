@@ -1,7 +1,9 @@
+export const HOST_PASS_DELAY_MS = 60_000;
+
 export type Person = { id: string; name: string };
 export type Verdict = { message: string };
 export type Entry = { round: number; at: number } & (
-  | { kind: "turn"; userId: string; text: string | null }
+  | { kind: "turn"; userId: string; text: string | null; hostPassed?: true }
   | { kind: "verdict"; verdict: Verdict }
 );
 export type RoomSummary = {
@@ -15,6 +17,7 @@ export type RoomSummary = {
   updated: number;
 };
 export type Room = RoomSummary & {
+  serverTime?: number;
   links?: Record<string, string>;
   seat?: string;
   history: Entry[];
@@ -30,6 +33,7 @@ export type Action =
         | "reopen"
         | "retry"
         | "skip"
+        | "pass"
         | "leave";
     }
   | { type: "kick"; userId: string }

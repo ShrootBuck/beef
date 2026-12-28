@@ -1,7 +1,13 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import "@fontsource-variable/inter";
 import "@fontsource-variable/manrope";
 import "./globals.css";
+
+export const viewport: Viewport = {
+  colorScheme: "dark",
+  themeColor: "#08080b",
+  interactiveWidget: "resizes-content",
+};
 
 export const metadata: Metadata = {
   title: "Beef — Talk it out",

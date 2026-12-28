@@ -49,6 +49,7 @@ const command = z.discriminatedUnion("op", [
           "reopen",
           "retry",
           "skip",
+          "pass",
           "rotate",
           "leave",
         ]),
@@ -93,9 +94,9 @@ async function handle(req: Request) {
       throw new RoomError("Host access required.", 403);
     const room =
       input.op === "read"
-        ? get(seat, input.id)
+        ? get(seat, input.id, input.version)
         : act(seat, input.id, input.version, input.action);
-    if (!room || room.version === input.version) return null;
+    if (!room) return null;
     delete room.links;
     return { ...room, seat };
   }
@@ -115,17 +116,17 @@ async function handle(req: Request) {
       return preview(user.id, input.invite);
     case "join":
       return join({ id: user.id, name: input.name }, input.invite);
-    case "read": {
-      const room = get(user.id, input.id);
-      return room.version === input.version ? null : room;
-    }
+    case "read":
+      return get(user.id, input.id, input.version);
     case "act":
       return act(user.id, input.id, input.version, input.action);
   }
 }
 export async function POST(req: Request) {
   try {
-    return Response.json(await handle(req), {
+    const result = await handle(req);
+    if (result && "history" in result) result.serverTime = Date.now();
+    return Response.json(result, {
       headers: { "Cache-Control": "private, no-store" },
     });
   } catch (error) {

@@ -2,76 +2,45 @@
 import { createAuthClient } from "better-auth/react";
 import {
   ArrowRight,
-  ChevronRight,
   CircleHelp,
   Link2,
   LockKeyhole,
   LogOut,
   MessagesSquare,
-  Plus,
-  X,
+  RefreshCw,
 } from "lucide-react";
-import {
-  type FormEvent,
-  type ReactNode,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
-import type { Person, Preview, Profile, Room, RoomSummary } from "@/lib/types";
-import { api, feedback } from "./api";
+import { type FormEvent, useEffect, useState } from "react";
+import type { Person, Preview, Profile, Room } from "@/lib/types";
+import { api, feedback, invalidLink, poll } from "./api";
 import { Conversation } from "./conversation";
+import { Dashboard } from "./dashboard";
 import { Apple, Mark, Waves } from "./graphics";
+import { Modal } from "./modal";
 
 const auth = createAuthClient();
 type Sheet = "guide" | "privacy" | "new" | "account" | null;
-function Modal({
-  children,
-  close,
-}: {
-  children: ReactNode;
-  close: () => void;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    ref.current?.showModal();
-  }, []);
-  return (
-    <dialog ref={ref} closedby="any" onClose={close}>
-      <button
-        type="button"
-        aria-label="Close"
-        className="icon dismiss"
-        onClick={close}
-      >
-        <X />
-      </button>
-      {children}
-    </dialog>
-  );
-}
-
 function Info({ sheet }: { sheet: "guide" | "privacy" }) {
   if (sheet === "privacy")
     return (
       <>
-        <h2>Room privacy</h2>
+        <h2 id="modal-title">Room privacy</h2>
         <p>
-          Only people signed in with an invite can join before the host starts.
-          People with the link can see the topic and host name after signing in.
-          Once the chat starts, the room locks.
+          In a private room, signed-in invitees can see the topic and host name.
+          Only members can read messages. Starting the chat locks the group. In
+          a test room, anyone with a participant link can read and play that
+          role.
         </p>
         <p>
-          Beef stores messages on its server. It sends the conversation to
-          OpenAI through OpenCode to moderate the chat. Web searches may send
-          queries to search providers. Avoid sharing sensitive details.
+          Beef stores messages on its server and sends the conversation to its
+          AI provider (OpenAI by default). Search providers may receive web
+          queries. Avoid sharing sensitive details.
         </p>
         <p>Closing a room pauses it and keeps its history for members.</p>
       </>
     );
   return (
     <>
-      <h2>How Beef works</h2>
+      <h2 id="modal-title">How Beef works</h2>
       {[
         [
           Link2,
@@ -81,7 +50,7 @@ function Info({ sheet }: { sheet: "guide" | "privacy" }) {
         [
           MessagesSquare,
           "Take turns",
-          "The host goes first. When it’s your turn, send a message or skip to pass to the next person.",
+          "The host goes first. You can write ahead and send on your turn, or skip. After a minute, the host can pass a turn. Everyone sees when that happens.",
         ],
         [
           Mark,
@@ -106,7 +75,7 @@ function Landing({
   invite,
   error,
 }: {
-  profile?: Profile;
+  profile: Profile;
   invite: boolean;
   error: string;
 }) {
@@ -115,8 +84,8 @@ function Landing({
   async function login() {
     setBusy(true);
     try {
-      if (!profile?.configured) throw new Error();
-      if (invite) sessionStorage.setItem("beef-invite", location.hash);
+      if (/^#(join|room)\/[^/]+$/.test(location.hash))
+        sessionStorage.setItem("beef-return", location.hash);
       const res = await auth.signIn.social({
         provider: "apple",
         callbackURL: `${location.origin}/`,
@@ -142,14 +111,14 @@ function Landing({
           className="apple"
           type="button"
           onClick={login}
-          disabled={!profile || busy}
+          disabled={!profile.configured || busy}
         >
           <Apple />
           {busy ? "Connecting…" : "Sign in with Apple"}
         </button>
-        {(issue || error) && (
+        {(issue || error || !profile.configured) && (
           <p className="error" role="alert">
-            {issue || error}
+            {issue || error || "Apple sign-in is unavailable right now."}
           </p>
         )}
       </div>
@@ -176,6 +145,8 @@ function RoomForm({
   const [names, setNames] = useState([""]);
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (busy) return;
+    setError("");
     setBusy(true);
     const data = Object.fromEntries(new FormData(e.currentTarget));
     try {
@@ -201,7 +172,7 @@ function RoomForm({
         </>
       ) : (
         <>
-          <h2>New room</h2>
+          <h2 id="modal-title">New room</h2>
           <label>
             Topic
             <input
@@ -283,147 +254,96 @@ function RoomForm({
         </p>
       )}
       <button className="primary wide" disabled={busy} type="submit">
-        {preview ? "Join room" : "Create room"}
+        {busy
+          ? preview
+            ? "Joining…"
+            : "Creating…"
+          : preview
+            ? "Join room"
+            : "Create room"}
         <ArrowRight />
       </button>
     </form>
   );
 }
 
-function status(room: RoomSummary, user: Person) {
-  if (room.state === "active")
-    return room.currentId === user.id
-      ? "Your turn"
-      : `${room.members.find((m) => m.id === room.currentId)?.name}’s turn`;
-  return {
-    pending: "Beef is thinking",
-    lobby: "Waiting to start",
-    closed: "Closed",
-    failed: "Needs retry",
-  }[room.state];
-}
-function Dashboard({
-  profile,
-  user,
-  create,
-}: {
-  profile: Profile;
-  user: Person;
-  create: () => void;
-}) {
-  return (
-    <main className="dashboard">
-      <div className="section-heading">
-        <h1>Your rooms</h1>
-        {profile.canCreate && (
-          <button type="button" className="primary" onClick={create}>
-            <Plus />
-            New room
-          </button>
-        )}
-      </div>
-      {profile.rooms.length === 0 ? (
-        <div className="empty">
-          <div className="mini-art">
-            <Waves />
-            <Mark size={56} />
-          </div>
-          <h2>
-            {profile.canCreate ? "What’s the beef?" : "Waiting for an invite?"}
-          </h2>
-          <p>
-            {profile.canCreate
-              ? "Start a room, then share a private link with the people you want to talk to."
-              : "Open a room link from your host to join. Only the site owner can create new rooms right now."}
-          </p>
-        </div>
-      ) : (
-        <div className="room-list">
-          {profile.rooms.map((room) => (
-            <a key={room.id} href={`#room/${room.id}`}>
-              <div>
-                <h3>{room.title}</h3>
-                <small>
-                  {room.test && "Test room · "}
-                  {room.members.length}{" "}
-                  {room.members.length === 1 ? "person" : "people"}
-                </small>
-              </div>
-              <span className={room.currentId === user.id ? "active" : ""}>
-                {status(room, user)}
-              </span>
-              <ChevronRight />
-            </a>
-          ))}
-        </div>
-      )}
-    </main>
-  );
-}
-
 export default function Home() {
   const [sheet, setSheet] = useState<Sheet>(null);
   const [profile, setProfile] = useState<Profile>();
-  const [route, setRoute] = useState("");
-  const [error, setError] = useState("");
+  const [route, setRoute] = useState<{ hash: string }>();
+  const [signInError, setSignInError] = useState("");
+  const [failure, setFailure] = useState<{ message: string; retry: boolean }>();
   const [preview, setPreview] = useState<Preview>();
-  const [kind, key, seat] = route.slice(1).split("/");
+  const hash = route?.hash ?? "";
+  const [kind, key, seat, extra] = hash.slice(1).split("/");
   const user = profile?.user;
-  const loggedIn = !!user;
-  const playing = kind === "play" && key && seat;
-  const inRoom = playing || (user && kind === "room" && key);
+  const broken =
+    (kind === "play" && (!key || !seat || extra !== undefined)) ||
+    ((kind === "room" || kind === "join") && (!key || seat !== undefined));
+  const playing = kind === "play" && !broken;
+  const inRoom = playing || (!!user && kind === "room" && !broken);
   useEffect(() => {
-    const saved = sessionStorage.getItem("beef-invite");
-    if (!location.hash && saved?.startsWith("#join/"))
-      history.replaceState(null, "", saved);
-    sessionStorage.removeItem("beef-invite");
+    try {
+      const saved = sessionStorage.getItem("beef-return");
+      if (!location.hash && saved && /^#(join|room)\/[^/]+$/.test(saved))
+        history.replaceState(null, "", saved);
+      sessionStorage.removeItem("beef-return");
+    } catch {
+      // Storage may be unavailable in restrictive browser modes.
+    }
     function update() {
       setSheet(null);
       setPreview(undefined);
-      setRoute(location.hash);
-      setError(
-        location.search.includes("error=")
-          ? "Sign-in didn’t finish. Please try again."
-          : "",
-      );
-      if (location.search)
+      setFailure(undefined);
+      setRoute({ hash: location.hash });
+      if (location.search) {
+        if (new URLSearchParams(location.search).has("error"))
+          setSignInError("Sign-in didn’t finish. Please try again.");
         history.replaceState(null, "", location.pathname + location.hash);
+      }
     }
     update();
     window.addEventListener("hashchange", update);
     return () => window.removeEventListener("hashchange", update);
   }, []);
   useEffect(() => {
-    let stopped = false;
-    async function refresh() {
+    if (!route || broken) return;
+    const dashboard = !route.hash || route.hash === "#rooms";
+    return poll(async (signal) => {
       try {
-        const next = await api<Profile>({ op: "profile" });
-        if (stopped) return;
+        const next = await api<Profile>({ op: "profile" }, signal);
+        if (signal.aborted) return false;
         setProfile(next);
-        if (next.user && kind === "join" && key) {
-          const info = await api<Preview>({ op: "preview", invite: key });
-          if (stopped) return;
+        setFailure(undefined);
+        if (next.user && kind === "join") {
+          const info = await api<Preview>(
+            { op: "preview", invite: key },
+            signal,
+          );
+          if (signal.aborted) return false;
           if (info.joined) location.replace(`#room/${info.id}`);
           else setPreview(info);
         }
+        return dashboard && !!next.user;
       } catch (e) {
-        if (!stopped) setError(feedback(e));
+        if (!signal.aborted)
+          setFailure({ message: feedback(e), retry: !invalidLink(e) });
+        return dashboard && !invalidLink(e);
       }
-    }
-    void refresh();
-    const interval = setInterval(() => {
-      if (
-        !document.hidden &&
-        (!location.hash || location.hash === "#rooms") &&
-        loggedIn
-      )
-        void refresh();
     }, 5500);
-    return () => {
-      stopped = true;
-      clearInterval(interval);
-    };
-  }, [kind, key, loggedIn]);
+  }, [route, kind, key, broken]);
+  const retry = failure?.retry && (
+    <button
+      type="button"
+      className="secondary"
+      onClick={() => {
+        setFailure(undefined);
+        setRoute({ hash });
+      }}
+    >
+      <RefreshCw /> Try again
+    </button>
+  );
   function open(room: Room) {
     setSheet(null);
     location.replace(`#room/${room.id}`);
@@ -454,38 +374,68 @@ export default function Home() {
               aria-label="Account"
               onClick={() => setSheet("account")}
             >
-              {user.name.slice(0, 1)}
+              {Array.from(user.name)[0]}
             </button>
           )}
         </nav>
       </header>
-      {playing ? (
+      {broken ? (
+        <main className="join">
+          <p role="alert">
+            This link is incomplete. Ask the host for a new one.
+          </p>
+          <a href="#rooms">Back to rooms</a>
+        </main>
+      ) : playing ? (
         <Conversation
-          key={seat}
+          key={hash}
           seat={seat}
           id={key}
           user={{ id: "", name: "" }}
           home={home}
         />
+      ) : !profile ? (
+        <main className="join">
+          <Mark size={42} />
+          <p aria-live="polite">{failure?.message || "Loading…"}</p>
+          {retry}
+        </main>
       ) : !user ? (
-        <Landing profile={profile} invite={kind === "join"} error={error} />
+        <Landing
+          profile={profile}
+          invite={kind === "join"}
+          error={signInError}
+        />
       ) : inRoom ? (
-        <Conversation key={key} id={key} user={user} home={home} />
+        <Conversation
+          key={`${key}-${user.id}`}
+          id={key}
+          user={user}
+          home={home}
+        />
       ) : kind === "join" ? (
         <main className="join">
           {preview ? (
             <RoomForm user={user} preview={preview} token={key} open={open} />
           ) : (
-            <p>{error || "Checking invite…"}</p>
+            <p aria-live="polite">{failure?.message || "Checking invite…"}</p>
           )}
+          {retry}
           <a href="#rooms">Back to rooms</a>
         </main>
       ) : (
-        <Dashboard
-          profile={profile}
-          user={user}
-          create={() => setSheet("new")}
-        />
+        <>
+          {failure && (
+            <div role="alert" className="notice">
+              {failure.message} {retry}
+            </div>
+          )}
+          <Dashboard
+            profile={profile}
+            user={user}
+            create={() => setSheet("new")}
+          />
+        </>
       )}
       {!inRoom && (
         <footer>
@@ -504,7 +454,7 @@ export default function Home() {
             <RoomForm owner={profile.owner} user={user} open={open} />
           ) : sheet === "account" && user ? (
             <>
-              <h2>{user.name}</h2>
+              <h2 id="modal-title">{user.name}</h2>
               <button
                 type="button"
                 className="secondary wide"

@@ -76,3 +76,11 @@ export function Waves() {
     </div>
   );
 }
+
+export function Avatar({ name, position }: { name: string; position: number }) {
+  return (
+    <span aria-hidden="true" className={`avatar color${position % 5}`}>
+      {Array.from(name)[0]}
+    </span>
+  );
+}

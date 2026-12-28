@@ -2,15 +2,16 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join as joinPath } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type {
-  Action,
-  Entry,
-  Person,
-  Preview,
-  Room,
-  RoomSummary,
-  Verdict,
-} from "./types";
+import {
+  type Action,
+  type Entry,
+  HOST_PASS_DELAY_MS,
+  type Person,
+  type Preview,
+  type Room,
+  type RoomSummary,
+  type Verdict,
+} from "./types.ts";
 
 export class RoomError extends Error {
   status: number;
@@ -38,9 +39,11 @@ function database() {
   const dir = process.env.BEEF_DATA_DIR || "./data";
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(joinPath(dir, "rooms.sqlite"));
-  db.exec(`
+  try {
+    db.exec(`
     PRAGMA busy_timeout = 5000;
     PRAGMA journal_mode = WAL;
+    BEGIN IMMEDIATE;
     CREATE TABLE IF NOT EXISTS rooms (
       id TEXT PRIMARY KEY, title TEXT NOT NULL, invite TEXT UNIQUE NOT NULL,
       round INTEGER NOT NULL DEFAULT 0, turn INTEGER NOT NULL DEFAULT 0,
@@ -65,12 +68,30 @@ function database() {
       roomId TEXT NOT NULL REFERENCES rooms(id),
       round INTEGER NOT NULL, at INTEGER NOT NULL,
       userId TEXT, message TEXT, verdict TEXT,
+      hostPassed INTEGER NOT NULL DEFAULT 0,
       CHECK ((userId IS NULL) = (verdict IS NOT NULL)),
       UNIQUE(roomId, round, userId)
     ) STRICT;
     CREATE UNIQUE INDEX IF NOT EXISTS oneVerdict ON entries(roomId, round) WHERE userId IS NULL;
     CREATE INDEX IF NOT EXISTS timeline ON entries(roomId, position);
   `);
+    // Keep the column check and upgrade under the same lock across workers.
+    if (
+      !db
+        .prepare(
+          "SELECT 1 FROM pragma_table_info('entries') WHERE name='hostPassed'",
+        )
+        .get()
+    ) {
+      db.exec(
+        "ALTER TABLE entries ADD COLUMN hostPassed INTEGER NOT NULL DEFAULT 0",
+      );
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   connection = db;
   return db;
 }
@@ -105,11 +126,30 @@ function field(value: string, label: string, max: number) {
   return text;
 }
 
-function addMember(db: DatabaseSync, id: string, user: Person) {
+function nameKey(name: string) {
+  return name.normalize("NFKC").toLowerCase().replace(/\s+/g, " ");
+}
+
+function addMember(
+  db: DatabaseSync,
+  id: string,
+  user: Person,
+  taken: Set<string>,
+) {
+  const name = field(user.name, "Name", 32);
+  const key = nameKey(name);
+  if (key === "beef")
+    throw new RoomError("Beef is the moderator. Choose a different name.", 400);
+  if (taken.has(key))
+    throw new RoomError(
+      "That name is already in this room. Try adding an initial.",
+      400,
+    );
+  taken.add(key);
   db.prepare("INSERT INTO members(roomId,id,name) VALUES(?,?,?)").run(
     id,
     user.id,
-    field(user.name, "Name", 32),
+    name,
   );
 }
 
@@ -165,10 +205,10 @@ function room(db: DatabaseSync, row: Row, viewer: string | null): Room {
   const info = summary(row, members);
   const history = db
     .prepare(`
-    SELECT round, at, userId, message, verdict FROM entries WHERE roomId=? ORDER BY position
+    SELECT round, at, userId, message, verdict, hostPassed FROM entries WHERE roomId=? ORDER BY position
   `)
     .all(row.id)
-    .map(({ round, at, userId, message, verdict }): Entry => {
+    .map(({ round, at, userId, message, verdict, hostPassed }): Entry => {
       const stamp = { round: Number(round), at: Number(at) };
       return userId === null
         ? { ...stamp, kind: "verdict", verdict: JSON.parse(String(verdict)) }
@@ -177,6 +217,7 @@ function room(db: DatabaseSync, row: Row, viewer: string | null): Room {
             kind: "turn",
             userId: String(userId),
             text: message as string | null,
+            ...(hostPassed ? { hostPassed: true } : {}),
           };
     });
   return {
@@ -211,10 +252,18 @@ export function list(userId: string): RoomSummary[] {
   });
 }
 
-export function get(userId: string, id: string): Room {
-  return transaction("read", (db) =>
-    room(db, forMember(db, userId, id), userId),
-  );
+export function get(userId: string, id: string): Room;
+export function get(
+  userId: string,
+  id: string,
+  version: number | undefined,
+): Room | null;
+export function get(userId: string, id: string, version?: number) {
+  return transaction("read", (db) => {
+    // Always check access, even on polls that can skip loading the timeline.
+    const row = forMember(db, userId, id);
+    return row.version === version ? null : room(db, row, userId);
+  });
 }
 
 export function create(user: Person, title: string, others?: string[]): Room {
@@ -223,28 +272,24 @@ export function create(user: Person, title: string, others?: string[]): Room {
     db.prepare(
       "INSERT INTO rooms(id,title,invite,updated) VALUES(?,?,?,?)",
     ).run(id, field(title, "Title", 120), token(), Date.now());
-    addMember(db, id, user);
-    if (others) {
-      const people = [
-        user,
-        ...others.map((name) => ({ id: randomUUID(), name })),
-      ];
-      if (
-        !others.length ||
-        new Set(people.map((p) => p.name.trim().toLowerCase())).size !==
-          people.length
-      )
-        throw new RoomError("Choose distinct names for each participant.", 400);
-      for (const person of people) {
-        if (person !== user) addMember(db, id, person);
+    if (others?.length === 0)
+      throw new RoomError("Add at least one other participant.", 400);
+    const people = [
+      user,
+      ...(others ?? []).map((name) => ({ id: randomUUID(), name })),
+    ];
+    const taken = new Set<string>();
+    for (const person of people) {
+      addMember(db, id, person, taken);
+      if (others)
         db.prepare("INSERT INTO seats VALUES(?,?,?)").run(
           id,
           person.id,
           token(),
         );
-      }
-      db.prepare("UPDATE rooms SET state='active',round=1 WHERE id=?").run(id);
     }
+    if (others)
+      db.prepare("UPDATE rooms SET state='active',round=1 WHERE id=?").run(id);
     return room(db, forMember(db, user.id, id), user.id);
   });
 }
@@ -283,9 +328,9 @@ function save(db: DatabaseSync, row: Row) {
 
 export function join(user: Person, invite: string): Room {
   return transaction("write", (db) => {
-    const { row, joined } = byInvite(db, user.id, invite);
+    const { row, members, joined } = byInvite(db, user.id, invite);
     if (!joined) {
-      addMember(db, row.id, user);
+      addMember(db, row.id, user, new Set(members.map((m) => nameKey(m.name))));
       save(db, row);
     }
     return room(db, row, user.id);
@@ -297,23 +342,6 @@ function advance(row: Row, turn: number) {
   row.round++;
   row.turn = turn;
   row.state = "active";
-}
-
-function takeTurn(
-  db: DatabaseSync,
-  row: Row,
-  members: Person[],
-  userId: string,
-  text: string | null,
-) {
-  if (row.state !== "active" || userId !== members[row.turn].id) {
-    throw new RoomError("It's not your turn.");
-  }
-  db.prepare(
-    "INSERT INTO entries(roomId,round,at,userId,message) VALUES(?,?,?,?,?)",
-  ).run(row.id, row.round, Date.now(), userId, text);
-  if (text === null) advance(row, (row.turn + 1) % members.length);
-  else row.state = "pending";
 }
 
 export function act(
@@ -369,14 +397,32 @@ export function act(
       }
       case "send":
       case "skip":
-        takeTurn(
-          db,
-          row,
-          members,
-          userId,
-          action.type === "send" ? field(action.text, "Message", 5000) : null,
-        );
+      case "pass": {
+        const now = Date.now();
+        const speaker = members[row.turn].id;
+        const hostPassed = action.type === "pass";
+        if (hostPassed) {
+          requireHost();
+          if (row.state !== "active" || speaker === userId)
+            throw new RoomError(
+              "You can only pass another person’s active turn.",
+            );
+          if (now - row.updated < HOST_PASS_DELAY_MS)
+            throw new RoomError(
+              "Give them a full minute before passing their turn.",
+            );
+        } else if (row.state !== "active" || userId !== speaker) {
+          throw new RoomError("It's not your turn.");
+        }
+        const text =
+          action.type === "send" ? field(action.text, "Message", 5000) : null;
+        db.prepare(
+          "INSERT INTO entries(roomId,round,at,userId,message,hostPassed) VALUES(?,?,?,?,?,?)",
+        ).run(row.id, row.round, now, speaker, text, Number(hostPassed));
+        if (text === null) advance(row, (row.turn + 1) % members.length);
+        else row.state = "pending";
         break;
+      }
       case "close":
         requireHost();
         row.closed = 1;

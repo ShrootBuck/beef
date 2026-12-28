@@ -1,6 +1,14 @@
 # Beef
 
-Private, turn-based group chat with an opinionated AI moderator. The host opens. Beef replies after each message and chooses who speaks next, including the same speaker for clarification. Skipping passes directly to the next person in join order. In test rooms the owner automatically follows the current speaker while participant links stay fixed. It can search the web and speaks in ordinary chat messages.
+Private, turn-based group chat with an opinionated AI moderator. The host opens. Beef can search the web, replies after each message and chooses who speaks next, including the same speaker for clarification.
+
+## Taking turns
+
+- Choose a distinct name in each room. Beef is reserved for the moderator.
+- Anyone can draft a reply. Only the current speaker can send or skip immediately. Drafts stay in memory while the room is open, separately for each test role. Leaving the room or reloading clears them.
+- After one minute, the host can confirm **Pass turn** to move past another speaker. The clock starts when the person gets the turn and restarts if the room reopens. Nothing happens automatically.
+- Both kinds of pass advance in join order without an AI reply. The transcript and Beef distinguish a host pass from a voluntary skip.
+- In test rooms the owner follows the current speaker while participant links stay fixed. **Skip turn** acts as the selected speaker. **Pass as host** is in the participants panel.
 
 ## Hosting
 
